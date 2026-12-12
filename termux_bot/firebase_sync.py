@@ -1,18 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Iqro | Firebase Firestore sinxronizatsiya moduli (100% bepul Spark rejasi uchun).
+Iqro | Yengil Firebase Firestore REST sinxronizatsiya moduli (Termux uchun).
 
-Ushbu modul @iqroquvakitoblarbot (`bot.py`) bilan Android ilova o'rtasida
-Firebase Storage (pullik Blaze) talab qilmasdan ikki tomonlama real-time
-sinxronizatsiyani ta'minlaydi:
-  1. Kitob muqovalari: siqilgan JPEG Data URI (`data:image/jpeg;base64,...`) ko'rinishida
-     to'g'ridan-to'g'ri Firestore `books/{book_id}` ga yoziladi.
-  2. Kitoblar bazasi (`books/{book_id}` <-> SQLite `kitoblar`).
-  3. Yagona foydalanuvchi profili (`users/{+998...}`).
-  4. Deep Link (`/start chk_<checkout_id>`): ilova savatini botda ochish.
-  5. Buyurtmalar (`orders`): ilovadan tushgan chek rasmlarini (Base64 yoki URL)
-     adminlarga yuborish va Tasdiqlash / Rad etish tugmalari bilan boshqarish.
+`firebase-admin` / `grpcio` kabi og'ir C++ kutubxonalarni o'rnatishni TALAB QILMAYDI!
+Faqat `requests` va Termux'dagi tayyor `openssl` (yoki `cryptography`) orqali
+to'g'ridan-to'g'ri Firestore REST API bilan ishlaydi (~2 MB RAM, telefon qotmaydi).
 """
 
 from __future__ import annotations
@@ -25,12 +18,24 @@ import logging
 import os
 import re
 import sqlite3
+import subprocess
+import tempfile
 import threading
+import time
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
-import firebase_admin
-from firebase_admin import credentials, firestore
-from telebot import types
+from urllib import error as _url_error, parse as _url_parse, request as _url_request
+
+try:
+    import requests  # type: ignore
+except ImportError:
+    requests = None
+
+try:
+    from telebot import types  # type: ignore
+except ImportError:
+    types = None
 
 logger = logging.getLogger("iqro.firebase_sync")
 
@@ -45,35 +50,274 @@ DEFAULT_SQLITE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "iqro.db"
 )
 
-_firebase_lock = threading.RLock()
-_db_client = None
+_auth_lock = threading.RLock()
+_service_account: Optional[Dict[str, Any]] = None
+_cached_token: str = ""
+_token_expiry: float = 0.0
 _notified_orders: set[str] = set()
-_pending_reject_prompts: Dict[int, str] = {}
+_books_poll_thread: Optional[threading.Thread] = None
+_orders_poll_thread: Optional[threading.Thread] = None
+_stop_event = threading.Event()
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _sign_rs256(signing_input: bytes, private_key_pem: str) -> bytes:
+    """RS256 imzo: avval cryptography (bo'lsa), aks holda tizimdagi openssl orqali."""
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        key = serialization.load_pem_private_key(
+            private_key_pem.encode("utf-8"), password=None
+        )
+        return key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+    except ImportError:
+        pass
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tmp:
+            tmp.write(private_key_pem)
+            tmp_path = tmp.name
+        proc = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", tmp_path],
+            input=signing_input,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
+        return proc.stdout
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 def init_firebase(
     key_path: str = DEFAULT_KEY_PATH,
     database_id: str = FIREBASE_DATABASE_ID,
-):
-    """Firebase Admin SDK ni ishga tushiradi va firestore_client qaytaradi."""
-    global _db_client
-    with _firebase_lock:
-        if _db_client is not None:
-            return _db_client
-
+) -> Dict[str, Any]:
+    """Service Account kalitini yuklaydi va birinchi access_token ni tekshiradi."""
+    global _service_account, FIREBASE_DATABASE_ID
+    with _auth_lock:
+        FIREBASE_DATABASE_ID = database_id
         if not os.path.exists(key_path):
             raise FileNotFoundError(
-                f"Firebase Service Account kaliti topilmadi: {key_path}. "
-                "Firebase Console -> Settings -> Service accounts dan yuklab oling."
+                f"Firebase Service Account kaliti topilmadi: {key_path}"
             )
+        with open(key_path, "r", encoding="utf-8") as f:
+            _service_account = json.load(f)
+        _get_access_token()
+        logger.info(
+            "Firebase Firestore REST ulanishi tayyor (project=%s, db=%s)",
+            _service_account.get("project_id"),
+            FIREBASE_DATABASE_ID,
+        )
+        return _service_account
 
-        if not firebase_admin._apps:
-            cred = credentials.Certificate(key_path)
-            firebase_admin.initialize_app(cred)
 
-        _db_client = firestore.client(database_id=database_id)
-        logger.info("Firebase Firestore ulanishi tayyor (db=%s)", database_id)
-        return _db_client
+def _get_access_token() -> str:
+    global _cached_token, _token_expiry
+    with _auth_lock:
+        now = time.time()
+        if _cached_token and now < (_token_expiry - 120):
+            return _cached_token
+        if _service_account is None:
+            init_firebase()
+
+        assert _service_account is not None
+        token_uri = _service_account.get(
+            "token_uri", "https://oauth2.googleapis.com/token"
+        )
+        header = _b64url(
+            json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode()
+        )
+        iat = int(now)
+        claim = _b64url(
+            json.dumps(
+                {
+                    "iss": _service_account["client_email"],
+                    "scope": "https://www.googleapis.com/auth/datastore",
+                    "aud": token_uri,
+                    "iat": iat,
+                    "exp": iat + 3600,
+                },
+                separators=(",", ":"),
+            ).encode()
+        )
+        signing_input = f"{header}.{claim}".encode("ascii")
+        signature = _b64url(
+            _sign_rs256(signing_input, _service_account["private_key"])
+        )
+        assertion = f"{header}.{claim}.{signature}"
+
+        resp = requests.post(
+            token_uri,
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                "assertion": assertion,
+            },
+            timeout=20,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        _cached_token = body["access_token"]
+        _token_expiry = now + int(body.get("expires_in", 3600))
+        return _cached_token
+
+
+def _base_docs_url() -> str:
+    if _service_account is None:
+        init_firebase()
+    assert _service_account is not None
+    project_id = _service_account["project_id"]
+    return f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/{FIREBASE_DATABASE_ID}/documents"
+
+
+def _auth_headers() -> Dict[str, str]:
+    return {
+        "Authorization": f"Bearer {_get_access_token()}",
+        "Content-Type": "application/json",
+    }
+
+
+def _now_rfc3339() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _to_fs_value(val: Any) -> Dict[str, Any]:
+    if val is None:
+        return {"nullValue": None}
+    if isinstance(val, bool):
+        return {"booleanValue": val}
+    if isinstance(val, int):
+        return {"integerValue": str(val)}
+    if isinstance(val, float):
+        return {"doubleValue": val}
+    if isinstance(val, str):
+        return {"stringValue": val}
+    if isinstance(val, (list, tuple)):
+        return {"arrayValue": {"values": [_to_fs_value(x) for x in val]}}
+    if isinstance(val, dict):
+        return {"mapValue": {"fields": {str(k): _to_fs_value(v) for k, v in val.items()}}}
+    return {"stringValue": str(val)}
+
+
+def _from_fs_value(wrapped: Dict[str, Any]) -> Any:
+    if "stringValue" in wrapped:
+        return wrapped["stringValue"]
+    if "integerValue" in wrapped:
+        return int(wrapped["integerValue"])
+    if "doubleValue" in wrapped:
+        return float(wrapped["doubleValue"])
+    if "booleanValue" in wrapped:
+        return bool(wrapped["booleanValue"])
+    if "timestampValue" in wrapped:
+        return wrapped["timestampValue"]
+    if "nullValue" in wrapped:
+        return None
+    if "arrayValue" in wrapped:
+        return [_from_fs_value(x) for x in wrapped["arrayValue"].get("values", [])]
+    if "mapValue" in wrapped:
+        return {
+            k: _from_fs_value(v)
+            for k, v in wrapped["mapValue"].get("fields", {}).items()
+        }
+    return None
+
+
+def _doc_to_dict(doc: Dict[str, Any]) -> Dict[str, Any]:
+    fields = doc.get("fields", {})
+    out = {k: _from_fs_value(v) for k, v in fields.items()}
+    name = doc.get("name", "")
+    if "/" in name:
+        out["_id"] = name.rsplit("/", 1)[-1]
+    return out
+
+
+def _fs_get_doc(collection: str, doc_id: str) -> Optional[Dict[str, Any]]:
+    url = f"{_base_docs_url()}/{collection}/{doc_id}"
+    r = requests.get(url, headers=_auth_headers(), timeout=20)
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    return _doc_to_dict(r.json())
+
+
+def _fs_patch_doc(
+    collection: str,
+    doc_id: str,
+    fields_dict: Dict[str, Any],
+    timestamp_fields: Iterable[str] = (),
+) -> None:
+    url = f"{_base_docs_url()}/{collection}/{doc_id}"
+    ts_val = _now_rfc3339()
+    all_fields = dict(fields_dict)
+    for tf in timestamp_fields:
+        all_fields[tf] = None  # handled below
+
+    fs_fields = {k: _to_fs_value(v) for k, v in fields_dict.items()}
+    for tf in timestamp_fields:
+        fs_fields[tf] = {"timestampValue": ts_val}
+
+    params = [("updateMask.fieldPaths", k) for k in fs_fields.keys()]
+    r = requests.patch(
+        url,
+        headers=_auth_headers(),
+        params=params,
+        json={"fields": fs_fields},
+        timeout=25,
+    )
+    r.raise_for_status()
+
+
+def _fs_list_collection(collection: str, page_size: int = 200) -> List[Dict[str, Any]]:
+    docs: List[Dict[str, Any]] = []
+    page_token = ""
+    url = f"{_base_docs_url()}/{collection}"
+    while True:
+        params: Dict[str, Any] = {"pageSize": page_size}
+        if page_token:
+            params["pageToken"] = page_token
+        r = requests.get(url, headers=_auth_headers(), params=params, timeout=25)
+        r.raise_for_status()
+        body = r.json()
+        for raw in body.get("documents", []):
+            docs.append(_doc_to_dict(raw))
+        page_token = body.get("nextPageToken", "")
+        if not page_token:
+            break
+    return docs
+
+
+def _fs_query_equals(
+    collection: str, field_name: str, field_value: str
+) -> List[Dict[str, Any]]:
+    url = f"{_base_docs_url()}:runQuery"
+    payload = {
+        "structuredQuery": {
+            "from": [{"collectionId": collection}],
+            "where": {
+                "fieldFilter": {
+                    "field": {"fieldPath": field_name},
+                    "op": "EQUAL",
+                    "value": {"stringValue": field_value},
+                }
+            },
+        }
+    }
+    r = requests.post(url, headers=_auth_headers(), json=payload, timeout=25)
+    r.raise_for_status()
+    out: List[Dict[str, Any]] = []
+    for item in r.json():
+        if "document" in item:
+            out.append(_doc_to_dict(item["document"]))
+    return out
 
 
 def normalize_phone_key(raw_phone: str) -> str:
@@ -91,7 +335,6 @@ def normalize_phone_key(raw_phone: str) -> str:
 def _compress_image_to_data_uri(
     image_source: bytes | str, max_dim: int = 640, max_bytes: int = 95_000
 ) -> str:
-    """Rasmni siqib Firestore hujjatiga mos `data:image/jpeg;base64,...` matniga aylantiradi."""
     if isinstance(image_source, (bytes, bytearray)):
         raw_bytes = bytes(image_source)
     elif isinstance(image_source, str) and os.path.exists(image_source):
@@ -101,7 +344,7 @@ def _compress_image_to_data_uri(
         raise ValueError("image_source fayl yo'li yoki bytes bo'lishi kerak")
 
     try:
-        from PIL import Image  # optional in Termux (python-pillow)
+        from PIL import Image
 
         img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
         img.thumbnail((max_dim, max_dim))
@@ -114,38 +357,25 @@ def _compress_image_to_data_uri(
                 break
         raw_bytes = best
     except Exception:
-        # Pillow bo'lmasa asl baytlardan foydalanamiz (Telegram odatda allaqachon siqilgan JPEG beradi)
-        if len(raw_bytes) > 250_000:
-            logger.warning("Pillow topilmadi va rasm katta (%d bayt)", len(raw_bytes))
+        pass
 
     b64 = base64.b64encode(raw_bytes).decode("ascii")
     return f"data:image/jpeg;base64,{b64}"
 
 
-def upload_book_cover_to_firebase(
-    book_id: str,
-    image_source: bytes | str,
-) -> str:
-    """
-    Kitob muqova rasmini siqilgan Data URI ko'rinishida to'g'ridan-to'g'ri
-    Firestore `books/{book_id}` hujjatiga saqlaydi (bepul Spark rejasida ishlaydi).
-    """
-    db = init_firebase()
+def upload_book_cover_to_firebase(book_id: str, image_source: bytes | str) -> str:
+    """Kitob muqova rasmini siqilgan Data URI sifatida Firestore `books/{book_id}` ga yozadi."""
     clean_id = str(book_id).strip()
     if not clean_id:
         raise ValueError("book_id bo'sh bo'lishi mumkin emas")
-
     data_uri = _compress_image_to_data_uri(image_source)
-    db.collection("books").document(clean_id).set(
-        {
-            "imageUrl": data_uri,
-            "image_url": data_uri,
-            "updatedAt": firestore.SERVER_TIMESTAMP,
-            "updated_at": firestore.SERVER_TIMESTAMP,
-        },
-        merge=True,
+    _fs_patch_doc(
+        "books",
+        clean_id,
+        {"imageUrl": data_uri, "image_url": data_uri},
+        timestamp_fields=("updatedAt", "updated_at"),
     )
-    logger.info("Muqova Firestore ga saqlandi: books/%s (%d belgi)", clean_id, len(data_uri))
+    logger.info("Muqova Firestore ga saqlandi: books/%s", clean_id)
     return data_uri
 
 
@@ -160,8 +390,6 @@ def sync_book_to_firestore(
     stock_count: int = 10,
     image_url: str = "",
 ) -> None:
-    """Botdagi kitob o'zgarishini Firestore `books/{book_id}` hujjatiga yozadi."""
-    db = init_firebase()
     clean_id = str(book_id).strip()
     payload: Dict[str, Any] = {
         "title": title.strip(),
@@ -174,14 +402,13 @@ def sync_book_to_firestore(
         "in_stock": bool(in_stock),
         "stockCount": int(stock_count if in_stock else 0),
         "active": True,
-        "updatedAt": firestore.SERVER_TIMESTAMP,
-        "updated_at": firestore.SERVER_TIMESTAMP,
     }
     if image_url.strip():
         payload["imageUrl"] = image_url.strip()
         payload["image_url"] = image_url.strip()
-
-    db.collection("books").document(clean_id).set(payload, merge=True)
+    _fs_patch_doc(
+        "books", clean_id, payload, timestamp_fields=("updatedAt", "updated_at")
+    )
 
 
 def upsert_user_by_phone(
@@ -193,12 +420,12 @@ def upsert_user_by_phone(
     address: str = "",
     role: str = "customer",
 ) -> str:
-    """Telefon raqamini asosiy bog'lovchi kalit (`users/+998...`) sifatida saqlaydi."""
     phone_key = normalize_phone_key(phone)
     if not phone_key:
         raise ValueError("Yaroqli telefon raqami talab qilinadi")
-    db = init_firebase()
-    db.collection("users").document(phone_key).set(
+    _fs_patch_doc(
+        "users",
+        phone_key,
         {
             "phone": phone_key,
             "fullName": full_name.strip(),
@@ -209,61 +436,53 @@ def upsert_user_by_phone(
             "district": district.strip(),
             "address": address.strip(),
             "role": role,
-            "updatedAt": firestore.SERVER_TIMESTAMP,
         },
-        merge=True,
+        timestamp_fields=("updatedAt",),
     )
     return phone_key
 
 
 def update_payment_settings_in_firestore(card_number: str, card_holder: str) -> None:
-    """Bot .env yoki admin paneldan karta ma'lumotini `settings/payment` ga sinxronlaydi."""
     digits = re.sub(r"\D", "", card_number or "")
     if len(digits) < 16 or not card_holder.strip():
         return
     formatted = " ".join(digits[i : i + 4] for i in range(0, len(digits), 4))
-    db = init_firebase()
-    db.collection("settings").document("payment").set(
+    _fs_patch_doc(
+        "settings",
+        "payment",
         {
             "cardNumber": formatted,
             "card_number": formatted,
             "cardHolder": card_holder.strip(),
             "card_holder": card_holder.strip(),
-            "updatedAt": firestore.SERVER_TIMESTAMP,
         },
-        merge=True,
+        timestamp_fields=("updatedAt",),
     )
 
 
 def consume_pending_checkout(
     checkout_id: str, telegram_id: Optional[int] = None
 ) -> Optional[Dict[str, Any]]:
-    """
-    Ilovadagi «Telegram botda rasmiylashtirish» tugmasidan kelgan
-    `/start chk_<checkout_id>` so'rovini o'qiydi va savat tarkibini qaytaradi.
-    """
     clean_id = (checkout_id or "").strip().removeprefix("chk_")
     if not clean_id:
         return None
-    db = init_firebase()
-    doc_ref = db.collection("pending_checkouts").document(clean_id)
-    snap = doc_ref.get()
-    if not snap.exists:
+    data = _fs_get_doc("pending_checkouts", clean_id)
+    if data is None:
         return None
-    data = snap.to_dict() or {}
-    updates: Dict[str, Any] = {
-        "status": "opened_in_bot",
-        "openedAt": firestore.SERVER_TIMESTAMP,
-    }
+    updates: Dict[str, Any] = {"status": "opened_in_bot"}
     if telegram_id is not None:
         updates["telegramId"] = int(telegram_id)
         updates["telegram_id"] = int(telegram_id)
-    doc_ref.set(updates, merge=True)
+    try:
+        _fs_patch_doc(
+            "pending_checkouts", clean_id, updates, timestamp_fields=("openedAt",)
+        )
+    except Exception:
+        pass
     return data
 
 
 def _sync_book_row_to_sqlite(sqlite_path: str, book_id: str, data: Dict[str, Any]) -> None:
-    """Firestore `books` hujjatidagi rasm/narx/holatni mahalliy `iqro.db` ga aks ettiradi."""
     if not os.path.exists(sqlite_path):
         return
     image_url = (data.get("imageUrl") or data.get("image_url") or "").strip()
@@ -329,25 +548,36 @@ def _sync_book_row_to_sqlite(sqlite_path: str, book_id: str, data: Dict[str, Any
 def start_books_sync_listener(
     sqlite_path: str = DEFAULT_SQLITE_PATH,
     on_book_changed: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    poll_interval_sec: int = 45,
 ):
-    """Firestore `books` kolleksiyasini real vaqtda tinglab bot bazasini yangilaydi."""
-    db = init_firebase()
+    """Yengil fon oqimi orqali Firestore `books` kolleksiyasini bot SQLite bazasi bilan sinxronlaydi."""
+    global _books_poll_thread
+    if _books_poll_thread and _books_poll_thread.is_alive():
+        return _books_poll_thread
 
-    def _on_snapshot(col_snapshot, changes, read_time):
-        for change in changes:
-            if change.type.name in ("ADDED", "MODIFIED"):
-                doc = change.document
-                data = doc.to_dict() or {}
-                _sync_book_row_to_sqlite(sqlite_path, doc.id, data)
-                if on_book_changed:
-                    try:
-                        on_book_changed(doc.id, data)
-                    except Exception as cb_err:
-                        logger.warning("Book callback error: %s", cb_err)
+    def _loop():
+        seen_signatures: Dict[str, str] = {}
+        while not _stop_event.is_set():
+            try:
+                docs = _fs_list_collection("books")
+                for doc in docs:
+                    book_id = str(doc.get("_id") or "")
+                    if not book_id:
+                        continue
+                    sig = f"{doc.get('updatedAt','')}:{len(str(doc.get('imageUrl','')))}:{doc.get('stockCount','')}"
+                    if seen_signatures.get(book_id) != sig:
+                        seen_signatures[book_id] = sig
+                        _sync_book_row_to_sqlite(sqlite_path, book_id, doc)
+                        if on_book_changed:
+                            on_book_changed(book_id, doc)
+            except Exception as err:
+                logger.warning("Books sinxronlash xatosi: %s", err)
+            _stop_event.wait(poll_interval_sec)
 
-    watch = db.collection("books").on_snapshot(_on_snapshot)
-    logger.info("Firestore books on_snapshot tinglovchisi ishga tushdi")
-    return watch
+    _books_poll_thread = threading.Thread(target=_loop, daemon=True, name="iqro-books-sync")
+    _books_poll_thread.start()
+    logger.info("Firestore books yengil sinxronizatsiyasi ishga tushdi")
+    return _books_poll_thread
 
 
 def _format_order_caption(order_id: str, order: Dict[str, Any]) -> str:
@@ -396,7 +626,6 @@ def _admin_order_keyboard(order_id: str) -> types.InlineKeyboardMarkup:
 
 
 def _decode_receipt_photo(receipt_url: str):
-    """Telegram send_photo uchun URL yoki `data:image/...;base64,...` ni ochadi."""
     raw = (receipt_url or "").strip()
     if not raw:
         return None
@@ -414,146 +643,141 @@ def _decode_receipt_photo(receipt_url: str):
 
 
 def confirm_order_in_firestore(order_id: str) -> str:
-    """Chekni tasdiqlaydi va kitoblar zaxirasini tranzaksiya bilan kamaytiradi."""
-    db = init_firebase()
-    order_ref = db.collection("orders").document(order_id)
-
-    @firestore.transactional
-    def _txn(transaction):
-        snap = order_ref.get(transaction=transaction)
-        if not snap.exists:
-            raise ValueError("Buyurtma topilmadi")
-        data = snap.to_dict() or {}
-        if data.get("status") in ("confirmed", "preparing", "on_the_way", "delivered"):
-            return str(data.get("orderCode") or order_id)
-
-        raw_items = data.get("items") or []
-        parsed_items: List[Dict[str, Any]] = []
-        if isinstance(raw_items, list):
-            for entry in raw_items:
-                if isinstance(entry, dict):
-                    parsed_items.append(entry)
-                else:
-                    parts = str(entry).split("||")
-                    if len(parts) >= 4:
-                        parsed_items.append({"bookId": parts[0], "quantity": parts[3]})
-
-        for item in parsed_items:
-            book_id = str(item.get("bookId") or "").strip()
-            qty = int(item.get("quantity") or 1)
-            if not book_id or qty <= 0:
-                continue
-            book_ref = db.collection("books").document(book_id)
-            book_snap = book_ref.get(transaction=transaction)
-            if book_snap.exists:
-                bdata = book_snap.to_dict() or {}
-                cur_stock = int(bdata.get("stockCount") or 10)
-                new_stock = max(0, cur_stock - qty)
-                transaction.update(
-                    book_ref,
-                    {
-                        "stockCount": new_stock,
-                        "inStock": new_stock > 0,
-                        "in_stock": new_stock > 0,
-                        "updatedAt": firestore.SERVER_TIMESTAMP,
-                    },
-                )
-
-        history = list(data.get("statusHistory") or [])
-        history.append("confirmed||Telegram admin orqali toʻlov tasdiqlandi")
-        transaction.update(
-            order_ref,
-            {
-                "status": "confirmed",
-                "rejectReason": "",
-                "statusHistory": history[-18:],
-                "updatedAt": firestore.SERVER_TIMESTAMP,
-            },
-        )
+    """Chekni tasdiqlaydi va kitoblar zaxirasini kamaytiradi."""
+    data = _fs_get_doc("orders", order_id)
+    if data is None:
+        raise ValueError("Buyurtma topilmadi")
+    if data.get("status") in ("confirmed", "preparing", "on_the_way", "delivered"):
         return str(data.get("orderCode") or order_id)
 
-    return _txn(db.transaction())
+    for entry in data.get("items") or []:
+        if isinstance(entry, dict):
+            book_id = str(entry.get("bookId") or "").strip()
+            qty = int(entry.get("quantity") or 1)
+        else:
+            parts = str(entry).split("||")
+            if len(parts) < 4:
+                continue
+            book_id = parts[0].strip()
+            qty = int(parts[3])
+        if not book_id or qty <= 0:
+            continue
+        bdata = _fs_get_doc("books", book_id)
+        if bdata is not None:
+            cur_stock = int(bdata.get("stockCount") or 10)
+            new_stock = max(0, cur_stock - qty)
+            _fs_patch_doc(
+                "books",
+                book_id,
+                {
+                    "stockCount": new_stock,
+                    "inStock": new_stock > 0,
+                    "in_stock": new_stock > 0,
+                },
+                timestamp_fields=("updatedAt",),
+            )
+
+    history = list(data.get("statusHistory") or [])
+    history.append("confirmed||Telegram admin orqali toʻlov tasdiqlandi")
+    _fs_patch_doc(
+        "orders",
+        order_id,
+        {
+            "status": "confirmed",
+            "rejectReason": "",
+            "statusHistory": history[-18:],
+        },
+        timestamp_fields=("updatedAt",),
+    )
+    return str(data.get("orderCode") or order_id)
 
 
 def reject_order_in_firestore(order_id: str, reason: str) -> None:
-    """Yuklangan to'lov chekini sabab ko'rsatib rad etadi."""
-    db = init_firebase()
     clean_reason = reason.strip() or "Toʻlov cheki tasdiqlanmadi"
-    order_ref = db.collection("orders").document(order_id)
-    snap = order_ref.get()
-    history = list((snap.to_dict() or {}).get("statusHistory") or []) if snap.exists else []
+    data = _fs_get_doc("orders", order_id) or {}
+    history = list(data.get("statusHistory") or [])
     history.append(f"rejected||{clean_reason}")
-    order_ref.update(
+    _fs_patch_doc(
+        "orders",
+        order_id,
         {
             "status": "rejected",
             "rejectReason": clean_reason,
             "statusHistory": history[-18:],
-            "updatedAt": firestore.SERVER_TIMESTAMP,
-        }
+        },
+        timestamp_fields=("updatedAt",),
     )
 
 
 def start_orders_snapshot_listener(
     bot,
     admin_chat_ids: Iterable[int],
+    poll_interval_sec: int = 10,
 ):
-    """
-    Ilovadan `source == "app"` va `status == "payment_review"` holatidagi buyurtma
-    tushishi bilan adminlar guruhi/chatiga chek rasmini va tasdiqlash tugmalarini yuboradi.
-    """
-    db = init_firebase()
+    """Ilovadan `payment_review` buyurtmalarini har 10 soniyada yengil tekshirib adminlarga yuboradi."""
+    global _orders_poll_thread
+    if _orders_poll_thread and _orders_poll_thread.is_alive():
+        return _orders_poll_thread
+
     targets = [int(x) for x in admin_chat_ids if str(x).lstrip("-").isdigit()]
 
-    def _on_orders_snapshot(col_snapshot, changes, read_time):
-        for change in changes:
-            if change.type.name not in ("ADDED", "MODIFIED"):
-                continue
-            doc = change.document
-            data = doc.to_dict() or {}
-            status = data.get("status")
-            source = data.get("source", "app")
-            receipt_url = (data.get("receiptUrl") or data.get("receipt_url") or "").strip()
-            notify_key = f"{doc.id}:{status}:{len(receipt_url)}"
-            if source != "app" or status != "payment_review" or notify_key in _notified_orders:
-                continue
+    def _loop():
+        while not _stop_event.is_set():
+            try:
+                docs = _fs_query_equals("orders", "status", "payment_review")
+                for data in docs:
+                    order_id = str(data.get("_id") or "")
+                    source = data.get("source", "app")
+                    receipt_url = (
+                        data.get("receiptUrl") or data.get("receipt_url") or ""
+                    ).strip()
+                    notify_key = f"{order_id}:{len(receipt_url)}"
+                    if not order_id or source != "app" or notify_key in _notified_orders:
+                        continue
 
-            _notified_orders.add(notify_key)
-            caption = _format_order_caption(doc.id, data)
-            markup = _admin_order_keyboard(doc.id)
-            photo_payload = _decode_receipt_photo(receipt_url)
-            for chat_id in targets:
-                try:
-                    if photo_payload is not None:
-                        if hasattr(photo_payload, "seek"):
-                            photo_payload.seek(0)
-                        bot.send_photo(
-                            chat_id,
-                            photo_payload,
-                            caption=caption,
-                            parse_mode="HTML",
-                            reply_markup=markup,
-                        )
-                    else:
-                        bot.send_message(
-                            chat_id,
-                            caption,
-                            parse_mode="HTML",
-                            reply_markup=markup,
-                        )
-                except Exception as send_err:
-                    logger.warning("Admin xabar yuborishda xato (%s): %s", chat_id, send_err)
+                    _notified_orders.add(notify_key)
+                    caption = _format_order_caption(order_id, data)
+                    markup = _admin_order_keyboard(order_id)
+                    photo_payload = _decode_receipt_photo(receipt_url)
+                    for chat_id in targets:
+                        try:
+                            if photo_payload is not None:
+                                if hasattr(photo_payload, "seek"):
+                                    photo_payload.seek(0)
+                                bot.send_photo(
+                                    chat_id,
+                                    photo_payload,
+                                    caption=caption,
+                                    parse_mode="HTML",
+                                    reply_markup=markup,
+                                )
+                            else:
+                                bot.send_message(
+                                    chat_id,
+                                    caption,
+                                    parse_mode="HTML",
+                                    reply_markup=markup,
+                                )
+                        except Exception as send_err:
+                            logger.warning(
+                                "Admin xabar yuborishda xato (%s): %s",
+                                chat_id,
+                                send_err,
+                            )
+            except Exception as err:
+                logger.warning("Orders tekshiruvida xato: %s", err)
+            _stop_event.wait(poll_interval_sec)
 
-    query = db.collection("orders").where("status", "==", "payment_review")
-    watch = query.on_snapshot(_on_orders_snapshot)
-    logger.info("Firestore orders on_snapshot tinglovchisi ishga tushdi")
-    return watch
+    _orders_poll_thread = threading.Thread(
+        target=_loop, daemon=True, name="iqro-orders-sync"
+    )
+    _orders_poll_thread.start()
+    logger.info("Firestore orders yengil kuzatuvchisi ishga tushdi")
+    return _orders_poll_thread
 
 
 def register_firebase_handlers(bot, admin_ids: Iterable[int]) -> None:
-    """
-    `bot.py` ichida Firebase buyurtma callbacklari va chek rad etish sababi
-    handlerlarini ro'yxatdan o'tkazadi.
-    """
+    """`bot.py` ichida Firebase buyurtma tugmalari va rad etish sababi handlerlarini ulaydi."""
     allowed_admins = {int(x) for x in admin_ids}
 
     @bot.callback_query_handler(func=lambda c: (c.data or "").startswith("app_ord_"))
@@ -582,7 +806,6 @@ def register_firebase_handlers(bot, admin_ids: Iterable[int]) -> None:
                 bot.answer_callback_query(call.id, f"Xato: {err}", show_alert=True)
         elif data.startswith("app_ord_rej:"):
             order_id = data.split(":", 1)[1]
-            _pending_reject_prompts[call.from_user.id] = order_id
             bot.answer_callback_query(call.id, "Rad etish sababini yozing")
             msg = bot.send_message(
                 call.message.chat.id,
