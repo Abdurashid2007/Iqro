@@ -168,13 +168,26 @@ fun onGoogleSignInClicked(
                 onAuthError("Kutilmagan hisob maʻlumoti")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val detail = e.errorMessage?.toString().orEmpty().ifBlank { e.message.orEmpty() }
+            Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: $detail", e)
+            if (detail.contains("28444") ||
+                detail.contains("developer", ignoreCase = true) ||
+                detail.contains("configur", ignoreCase = true) ||
+                detail.contains("sha", ignoreCase = true)
+            ) {
+                onAuthError("Google Sign-In sozlamasi xatosi: $detail")
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Kirishda xatolik yuz berdi")
+            val detail = e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: e.message?.takeIf { it.isNotBlank() }
+                ?: e::class.simpleName
+                ?: "Noma'lum xatolik"
+            onAuthError("Kirishda xatolik: $detail")
         }
     }
 }
