@@ -1,0 +1,149 @@
+{
+  "entities": {
+    "Book": {
+      "title": "Book",
+      "description": "Catalog book item in the Iqro bookstore database.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Book title (2..180 chars)" },
+        "author": { "type": "string", "description": "Author name (0..160 chars)" },
+        "category": {
+          "type": "string",
+          "enum": ["diniy", "bolalar", "badiiy", "tarixiy", "oquv", "psixologiya", "lugat", "boshqa"],
+          "description": "Book category slug matching Telegram bot BOLIMLAR"
+        },
+        "description": { "type": "string", "description": "Book description (0..1500 chars)" },
+        "priceUzs": { "type": "integer", "description": "Price in Uzbek Som" },
+        "pages": { "type": "integer", "description": "Page count (0 if unknown)" },
+        "publishYear": { "type": "integer", "description": "Publication year" },
+        "language": { "type": "string", "description": "Language of book" },
+        "isbn": { "type": "string", "description": "ISBN identifier (optional)" },
+        "stockCount": { "type": "integer", "description": "Available stock count" },
+        "rating": { "type": "number", "description": "Average rating 0.0..5.0" },
+        "coverPalette": {
+          "type": "string",
+          "enum": ["orange", "evergreen", "emerald", "saffron", "terracotta", "navy", "plum", "walnut"]
+        },
+        "active": { "type": "boolean", "description": "Whether the book is visible in catalog" },
+        "featured": { "type": "boolean", "description": "Whether the book is featured" },
+        "createdBy": { "type": "string", "description": "UID of admin creator" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": [
+        "title", "author", "category", "description", "priceUzs", "pages",
+        "publishYear", "language", "isbn", "stockCount", "rating",
+        "coverPalette", "active", "featured", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "StoreConfig": {
+      "title": "StoreConfig",
+      "description": "Iqro store settings configurable by Admin (Telegram bot link, phone, address, announcement).",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string" },
+        "botUsername": { "type": "string" },
+        "phone": { "type": "string" },
+        "pickupAddress": { "type": "string" },
+        "announcement": { "type": "string" },
+        "cardInfo": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeName", "botUsername", "phone", "pickupAddress", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer profile and saved delivery preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "phone": { "type": "string" },
+        "defaultCity": { "type": "string" },
+        "defaultAddress": { "type": "string" },
+        "telegramHandle": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "createdAt", "updatedAt"]
+    },
+    "CartItem": {
+      "title": "CartItem",
+      "description": "Book item inside a user's shopping cart.",
+      "type": "object",
+      "properties": {
+        "bookId": { "type": "string" },
+        "title": { "type": "string" },
+        "author": { "type": "string" },
+        "priceUzs": { "type": "integer" },
+        "quantity": { "type": "integer" },
+        "coverPalette": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookId", "title", "author", "priceUzs", "quantity", "coverPalette", "createdAt", "updatedAt"]
+    },
+    "BookOrder": {
+      "title": "BookOrder",
+      "description": "Customer book order with live delivery tracking and postal trek code.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "orderCode": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "phone": { "type": "string" },
+        "deliveryType": { "type": "string", "enum": ["shafyor", "bts", "emu", "uzpost"] },
+        "city": { "type": "string" },
+        "address": { "type": "string" },
+        "telegramHandle": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "card_on_delivery", "payme_courier"] },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "confirmed", "preparing", "on_the_way", "delivered", "cancelled"]
+        },
+        "courierName": { "type": "string" },
+        "courierPhone": { "type": "string" },
+        "trekCode": { "type": "string" },
+        "postalFeeUzs": { "type": "integer" },
+        "estimatedDelivery": { "type": "string" },
+        "notes": { "type": "string" },
+        "items": { "type": "array" },
+        "statusHistory": { "type": "array" },
+        "itemCount": { "type": "integer" },
+        "subtotalUzs": { "type": "integer" },
+        "deliveryFeeUzs": { "type": "integer" },
+        "totalUzs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "orderCode", "recipientName", "phone", "deliveryType", "city",
+        "address", "paymentMethod", "status", "estimatedDelivery", "items",
+        "statusHistory", "itemCount", "subtotalUzs", "deliveryFeeUzs", "totalUzs",
+        "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/books/{bookId}": {
+      "schema": { "$ref": "#/entities/Book" },
+      "description": "Shared Iqro bookstore catalog (admin-managed)"
+    },
+    "/config/{docId}": {
+      "schema": { "$ref": "#/entities/StoreConfig" },
+      "description": "Publicly readable store metadata (/config/store), admin-managed"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile and saved delivery details"
+    },
+    "/users/{userId}/cart/{bookId}": {
+      "schema": { "$ref": "#/entities/CartItem" },
+      "description": "User shopping cart items"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/BookOrder" },
+      "description": "Customer book orders (owner read/create/cancel, admin manage)"
+    }
+  }
+}

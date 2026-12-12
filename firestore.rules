@@ -1,0 +1,289 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        ('email' in request.auth.token &&
+         'email_verified' in request.auth.token &&
+         request.auth.token.email == "abdurashidbakhtiyarov316@gmail.com" &&
+         request.auth.token.email_verified == true)
+      );
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidBook(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 180 &&
+             data.author is string && data.author.size() >= 0 && data.author.size() <= 160 &&
+             data.category is string && data.category in ['diniy', 'bolalar', 'badiiy', 'tarixiy', 'oquv', 'psixologiya', 'lugat', 'boshqa'] &&
+             data.description is string && data.description.size() >= 0 && data.description.size() <= 1500 &&
+             data.priceUzs is int && data.priceUzs >= 1000 && data.priceUzs <= 50000000 &&
+             data.pages is int && data.pages >= 0 && data.pages <= 5000 &&
+             data.publishYear is int && data.publishYear >= 1900 && data.publishYear <= 2030 &&
+             data.language is string && data.language.size() >= 1 && data.language.size() <= 40 &&
+             data.isbn is string && data.isbn.size() >= 0 && data.isbn.size() <= 40 &&
+             data.stockCount is int && data.stockCount >= 0 && data.stockCount <= 10000 &&
+             data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+             data.coverPalette is string && data.coverPalette in ['orange', 'evergreen', 'emerald', 'saffron', 'terracotta', 'navy', 'plum', 'walnut'] &&
+             data.active is bool &&
+             data.featured is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStoreConfig(data) {
+      return data.storeName is string && data.storeName.size() >= 2 && data.storeName.size() <= 80 &&
+             data.botUsername is string && data.botUsername.size() >= 1 && data.botUsername.size() <= 80 &&
+             data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 40 &&
+             data.pickupAddress is string && data.pickupAddress.size() >= 2 && data.pickupAddress.size() <= 200 &&
+             (!('announcement' in data) || (data.announcement is string && data.announcement.size() <= 300)) &&
+             (!('cardInfo' in data) || (data.cardInfo is string && data.cardInfo.size() <= 120)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60 &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 24)) &&
+             (!('defaultCity' in data) || (data.defaultCity is string && data.defaultCity.size() <= 40)) &&
+             (!('defaultAddress' in data) || (data.defaultAddress is string && data.defaultAddress.size() <= 200)) &&
+             (!('telegramHandle' in data) || (data.telegramHandle is string && data.telegramHandle.size() <= 40)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCartItem(data) {
+      return data.bookId is string && data.bookId.size() >= 1 && data.bookId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+             data.author is string && data.author.size() >= 0 && data.author.size() <= 160 &&
+             data.priceUzs is int && data.priceUzs >= 1000 && data.priceUzs <= 50000000 &&
+             data.quantity is int && data.quantity >= 1 && data.quantity <= 50 &&
+             data.coverPalette is string && data.coverPalette in ['orange', 'evergreen', 'emerald', 'saffron', 'terracotta', 'navy', 'plum', 'walnut'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBookOrder(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 24 &&
+             data.recipientName is string && data.recipientName.size() >= 2 && data.recipientName.size() <= 60 &&
+             data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24 &&
+             data.deliveryType is string && data.deliveryType in ['shafyor', 'bts', 'emu', 'uzpost'] &&
+             data.city is string && data.city.size() >= 2 && data.city.size() <= 40 &&
+             data.address is string && data.address.size() >= 4 && data.address.size() <= 200 &&
+             (!('telegramHandle' in data) || (data.telegramHandle is string && data.telegramHandle.size() <= 40)) &&
+             data.paymentMethod is string && data.paymentMethod in ['cash', 'card_on_delivery', 'payme_courier'] &&
+             data.status is string && data.status in ['pending', 'confirmed', 'preparing', 'on_the_way', 'delivered', 'cancelled'] &&
+             (!('courierName' in data) || (data.courierName is string && data.courierName.size() <= 60)) &&
+             (!('courierPhone' in data) || (data.courierPhone is string && data.courierPhone.size() <= 24)) &&
+             (!('trekCode' in data) || (data.trekCode is string && data.trekCode.size() <= 60)) &&
+             (!('postalFeeUzs' in data) || (data.postalFeeUzs is int && data.postalFeeUzs >= 0 && data.postalFeeUzs <= 2000000)) &&
+             data.estimatedDelivery is string && data.estimatedDelivery.size() >= 2 && data.estimatedDelivery.size() <= 80 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is string &&
+             data.statusHistory is list && data.statusHistory.size() >= 1 && data.statusHistory.size() <= 16 && data.statusHistory[0] is string &&
+             data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 200 &&
+             data.subtotalUzs is int && data.subtotalUzs >= 1000 && data.subtotalUzs <= 200000000 &&
+             data.deliveryFeeUzs is int && data.deliveryFeeUzs >= 0 && data.deliveryFeeUzs <= 500000 &&
+             data.totalUzs is int && data.totalUzs >= 1000 && data.totalUzs <= 200500000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOrderStatusStep(fromStatus, toStatus) {
+      return (fromStatus == 'pending' && toStatus in ['confirmed', 'preparing', 'on_the_way', 'cancelled']) ||
+             (fromStatus == 'confirmed' && toStatus in ['preparing', 'on_the_way', 'cancelled']) ||
+             (fromStatus == 'preparing' && toStatus in ['on_the_way', 'delivered', 'cancelled']) ||
+             (fromStatus == 'on_the_way' && toStatus in ['delivered', 'cancelled']);
+    }
+
+    // --- 0. Admin Allowlist (/admins/{uid}) ---
+    match /admins/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list, write: if false;
+    }
+
+    // --- 1. Store Configuration (/config/{docId}) ---
+    match /config/{docId} {
+      allow get: if isSignedIn() && (docId == 'store' || isAdmin());
+      allow list: if isAdmin();
+
+      allow create, update: if isAdmin() &&
+                               docId == 'store' &&
+                               isValidStoreConfig(incoming()) &&
+                               incoming().keys().hasAll([
+                                 'storeName', 'botUsername', 'phone', 'pickupAddress', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'storeName', 'botUsername', 'phone', 'pickupAddress',
+                                 'announcement', 'cardInfo', 'updatedAt'
+                               ]);
+      allow delete: if false;
+    }
+
+    // --- 2. Shared Bookstore Catalog (/books/{bookId}) ---
+    match /books/{bookId} {
+      allow get, list: if isSignedIn() && (isAdmin() || resource.data.active == true);
+
+      allow create: if isAdmin() &&
+                       isValidId(bookId) &&
+                       isValidBook(incoming()) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'title', 'author', 'category', 'description', 'priceUzs',
+                         'pages', 'publishYear', 'language', 'isbn', 'stockCount',
+                         'rating', 'coverPalette', 'active', 'featured',
+                         'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'title', 'author', 'category', 'description', 'priceUzs',
+                         'pages', 'publishYear', 'language', 'isbn', 'stockCount',
+                         'rating', 'coverPalette', 'active', 'featured',
+                         'createdBy', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isAdmin() &&
+                       isValidId(bookId) &&
+                       isValidBook(incoming()) &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'author', 'category', 'description', 'priceUzs',
+                         'pages', 'publishYear', 'language', 'isbn', 'stockCount',
+                         'rating', 'coverPalette', 'active', 'featured', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(bookId);
+    }
+
+    // --- 3. User Profile & Shopping Cart (/users/{userId}) ---
+    match /users/{userId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isValidId(userId) && isOwner(userId);
+
+      allow create: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'fullName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'fullName', 'phone', 'defaultCity',
+                         'defaultAddress', 'telegramHandle', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fullName', 'phone', 'defaultCity',
+                         'defaultAddress', 'telegramHandle', 'updatedAt'
+                       ]);
+
+      match /cart/{bookId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isValidId(bookId) && isOwner(userId);
+
+        allow create: if isValidId(bookId) &&
+                         isOwner(userId) &&
+                         isValidCartItem(incoming()) &&
+                         incoming().bookId == bookId &&
+                         incoming().keys().hasAll([
+                           'bookId', 'title', 'author', 'priceUzs',
+                           'quantity', 'coverPalette', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'bookId', 'title', 'author', 'priceUzs',
+                           'quantity', 'coverPalette', 'createdAt', 'updatedAt'
+                         ]);
+
+        allow update: if isValidId(bookId) &&
+                         isOwner(userId) &&
+                         isValidCartItem(incoming()) &&
+                         incoming().bookId == existing().bookId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'quantity', 'priceUzs', 'title', 'author', 'coverPalette', 'updatedAt'
+                         ]);
+      }
+    }
+
+    // --- 4. Orders & Delivery Tracking (/orders/{orderId}) ---
+    match /orders/{orderId} {
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow get: if isValidId(orderId) && isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow delete: if false;
+
+      allow create: if isValidId(orderId) &&
+                       isSignedIn() &&
+                       isValidBookOrder(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().keys().hasAll([
+                         'userId', 'orderCode', 'recipientName', 'phone',
+                         'deliveryType', 'city', 'address', 'paymentMethod',
+                         'status', 'estimatedDelivery', 'items', 'statusHistory',
+                         'itemCount', 'subtotalUzs', 'deliveryFeeUzs', 'totalUzs',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'orderCode', 'recipientName', 'phone',
+                         'deliveryType', 'city', 'address', 'telegramHandle',
+                         'paymentMethod', 'status', 'courierName', 'courierPhone',
+                         'trekCode', 'postalFeeUzs', 'estimatedDelivery', 'notes',
+                         'items', 'statusHistory', 'itemCount', 'subtotalUzs',
+                         'deliveryFeeUzs', 'totalUzs', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isValidId(orderId) &&
+                       isSignedIn() &&
+                       isValidBookOrder(incoming()) &&
+                       existing().status != 'delivered' &&
+                       existing().status != 'cancelled' &&
+                       incoming().userId == existing().userId &&
+                       incoming().orderCode == existing().orderCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidOrderStatusStep(existing().status, incoming().status) &&
+                       (
+                         (existing().userId == request.auth.uid &&
+                          existing().status in ['pending', 'confirmed'] &&
+                          incoming().status == 'cancelled' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'statusHistory', 'updatedAt'])) ||
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'statusHistory', 'courierName', 'courierPhone',
+                            'trekCode', 'postalFeeUzs', 'estimatedDelivery', 'updatedAt'
+                          ]))
+                       );
+    }
+  }
+}

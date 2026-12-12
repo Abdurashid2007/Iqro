@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Iqro</string>
+    <string name="app_tagline">Iqro kitoblar doʻkoni</string>
+    <string name="auth_title">Iqro kitoblar olamiga xush kelibsiz</string>
+    <string name="auth_subtitle">Kitoblarni qidiring, buyurtma bering va yetkazib berish holatini real vaqtda kuzating.</string>
+    <string name="auth_google_button">Google orqali kirish</string>
+    <string name="auth_telegram_note">Iqro Telegram boti bilan bogʻlangan tezkor yetkazib berish xizmati</string>
+    <string name="nav_catalog">Katalog</string>
+    <string name="nav_cart">Savat</string>
+    <string name="nav_orders">Buyurtmalar</string>
+    <string name="nav_admin">Admin</string>
+    <string name="nav_profile">Profil</string>
+    <string name="search_placeholder">Kitob, muallif yoki boʻlim qidiring…</string>
+    <string name="add_to_cart">Savatga qoʻshish</string>
+    <string name="checkout_title">Buyurtmani rasmiylashtirish</string>
+    <string name="place_order_cta">Buyurtma berish</string>
+    <string name="open_telegram_bot">Iqro Telegram botini ochish</string>
+    <string name="telegram_bot_url" translatable="false">https://t.me/iqrokitoblar_bot</string>
+</resources>

@@ -1,0 +1,91 @@
+package com.example.data
+
+object SeedCatalog {
+    val initialBooks: List<Book> = listOf(
+        Book(
+            id = "iqro_otkan_kunlar",
+            title = "Oʻtkan kunlar",
+            author = "Abdulla Qodiriy",
+            category = BookCategory.BADIIY.key,
+            description = "Oʻzbek romanchiligining ilk va eng sara durdonasi. Otabek va Kumushbibining sof muhabbati va XIX asr Turkiston hayoti haqida oʻlmas asar.",
+            priceUzs = 58000L,
+            pages = 384L,
+            publishYear = 2024L,
+            language = "Oʻzbekcha",
+            isbn = "",
+            stockCount = 24L,
+            rating = 4.9,
+            coverPalette = CoverPalette.ORANGE.key,
+            active = true,
+            featured = true
+        ),
+        Book(
+            id = "iqro_atom_odatlar",
+            title = "Atom odatlar",
+            author = "Jeyms Klir",
+            category = BookCategory.PSIXOLOGIYA.key,
+            description = "Kichik oʻzgarishlar orqali katta natijalarga erishishning amaliy tizimi. Foydali odatlarni mustahkamlash boʻyicha jahon bestselleri.",
+            priceUzs = 50000L,
+            pages = 320L,
+            publishYear = 2024L,
+            language = "Oʻzbekcha",
+            isbn = "",
+            stockCount = 31L,
+            rating = 4.9,
+            coverPalette = CoverPalette.EVERGREEN.key,
+            active = true,
+            featured = true
+        ),
+        Book(
+            id = "iqro_baxtiyor_oila",
+            title = "Baxtiyor oila",
+            author = "Shayx Muhammad Sodiq Muhammad Yusuf",
+            category = BookCategory.DINIY.key,
+            description = "Oila qurish odoblari, er-xotin huquqlari, farzand tarbiyasi va xonadon tinchligini saqlash borasida keng qamrovli ilmiy-maʻrifiy asar.",
+            priceUzs = 78000L,
+            pages = 512L,
+            publishYear = 2024L,
+            language = "Oʻzbekcha",
+            isbn = "",
+            stockCount = 22L,
+            rating = 5.0,
+            coverPalette = CoverPalette.NAVY.key,
+            active = true,
+            featured = true
+        ),
+        Book(
+            id = "iqro_yulduzli_tunlar",
+            title = "Yulduzli tunlar",
+            author = "Pirimqul Qodirov",
+            category = BookCategory.TARIXIY.key,
+            description = "Buyuk sarkarda va shoir Zahiriddin Muhammad Boburning hayot yoʻli va jasorati haqidagi tarixiy roman.",
+            priceUzs = 69000L,
+            pages = 544L,
+            publishYear = 2024L,
+            language = "Oʻzbekcha",
+            isbn = "",
+            stockCount = 15L,
+            rating = 4.9,
+            coverPalette = CoverPalette.TERRACOTTA.key,
+            active = true,
+            featured = false
+        ),
+        Book(
+            id = "iqro_kichkina_shahzoda",
+            title = "Kichkina shahzoda",
+            author = "Antuan de Sent-Ekzyuperi",
+            category = BookCategory.BOLALAR.key,
+            description = "Doʻstlik, sadoqat va qalb koʻzi bilan koʻrish haqida ham bolalar, ham kattalar uchun sevimli falsafiy ertak-qissa.",
+            priceUzs = 39000L,
+            pages = 128L,
+            publishYear = 2024L,
+            language = "Oʻzbekcha",
+            isbn = "",
+            stockCount = 35L,
+            rating = 4.9,
+            coverPalette = CoverPalette.SAFFRON.key,
+            active = true,
+            featured = false
+        )
+    )
+}
