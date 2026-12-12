@@ -7,6 +7,7 @@
       "properties": {
         "title": { "type": "string", "description": "Book title (2..180 chars)" },
         "author": { "type": "string", "description": "Author name (0..160 chars)" },
+        "publisher": { "type": "string", "description": "Publisher name (0..120 chars)" },
         "category": {
           "type": "string",
           "enum": ["diniy", "bolalar", "badiiy", "tarixiy", "oquv", "psixologiya", "lugat", "boshqa"],
@@ -19,6 +20,8 @@
         "language": { "type": "string", "description": "Language of book" },
         "isbn": { "type": "string", "description": "ISBN identifier (optional)" },
         "stockCount": { "type": "integer", "description": "Available stock count" },
+        "inStock": { "type": "boolean", "description": "Whether the book is in stock" },
+        "imageUrl": { "type": "string", "description": "Firebase Storage public cover image URL" },
         "rating": { "type": "number", "description": "Average rating 0.0..5.0" },
         "coverPalette": {
           "type": "string",
@@ -51,17 +54,32 @@
       },
       "required": ["storeName", "botUsername", "phone", "pickupAddress", "updatedAt"]
     },
+    "PaymentSettings": {
+      "title": "PaymentSettings",
+      "description": "Card number and holder stored in /settings/payment, editable in Admin panel.",
+      "type": "object",
+      "properties": {
+        "cardNumber": { "type": "string" },
+        "cardHolder": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cardNumber", "cardHolder", "updatedAt"]
+    },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private customer profile and saved delivery preferences.",
+      "description": "Customer profile stored under /users/{uid} and mirrored by normalized phone /users/{+998...} for bot sync.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "fullName": { "type": "string" },
         "phone": { "type": "string" },
+        "region": { "type": "string" },
+        "district": { "type": "string" },
+        "address": { "type": "string" },
         "defaultCity": { "type": "string" },
         "defaultAddress": { "type": "string" },
-        "telegramHandle": { "type": "string" },
+        "telegramId": { "type": "integer" },
+        "role": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -78,6 +96,7 @@
         "priceUzs": { "type": "integer" },
         "quantity": { "type": "integer" },
         "coverPalette": { "type": "string" },
+        "imageUrl": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -85,28 +104,35 @@
     },
     "BookOrder": {
       "title": "BookOrder",
-      "description": "Customer book order with live delivery tracking and postal trek code.",
+      "description": "Customer book order with receipt verification, live tracking, and postal trek code.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "orderCode": { "type": "string" },
         "recipientName": { "type": "string" },
         "phone": { "type": "string" },
-        "deliveryType": { "type": "string", "enum": ["shafyor", "bts", "emu", "uzpost"] },
+        "userPhone": { "type": "string" },
+        "telegramId": { "type": "integer" },
+        "deliveryType": { "type": "string", "enum": ["pickup", "shafyor", "bts", "emu", "uzpost"] },
+        "region": { "type": "string" },
+        "district": { "type": "string" },
         "city": { "type": "string" },
         "address": { "type": "string" },
-        "telegramHandle": { "type": "string" },
-        "paymentMethod": { "type": "string", "enum": ["cash", "card_on_delivery", "payme_courier"] },
+        "paymentMethod": { "type": "string", "enum": ["cash", "card_transfer", "card_on_delivery"] },
+        "receiptUrl": { "type": "string" },
         "status": {
           "type": "string",
-          "enum": ["pending", "confirmed", "preparing", "on_the_way", "delivered", "cancelled"]
+          "enum": ["pending", "payment_review", "confirmed", "preparing", "on_the_way", "delivered", "rejected", "cancelled"]
         },
+        "rejectReason": { "type": "string" },
         "courierName": { "type": "string" },
         "courierPhone": { "type": "string" },
         "trekCode": { "type": "string" },
+        "trackingCode": { "type": "string" },
         "postalFeeUzs": { "type": "integer" },
         "estimatedDelivery": { "type": "string" },
         "notes": { "type": "string" },
+        "source": { "type": "string", "enum": ["app", "bot"] },
         "items": { "type": "array" },
         "statusHistory": { "type": "array" },
         "itemCount": { "type": "integer" },
@@ -122,6 +148,24 @@
         "statusHistory", "itemCount", "subtotalUzs", "deliveryFeeUzs", "totalUzs",
         "createdAt", "updatedAt"
       ]
+    },
+    "PendingCheckout": {
+      "title": "PendingCheckout",
+      "description": "Temporary cart snapshot shared from Android app to Telegram bot via deep link chk_<id>.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userPhone": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "region": { "type": "string" },
+        "district": { "type": "string" },
+        "address": { "type": "string" },
+        "items": { "type": "array" },
+        "itemCount": { "type": "integer" },
+        "totalUzs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "items", "itemCount", "totalUzs", "createdAt"]
     }
   },
   "firestore": {
@@ -131,11 +175,15 @@
     },
     "/config/{docId}": {
       "schema": { "$ref": "#/entities/StoreConfig" },
-      "description": "Publicly readable store metadata (/config/store), admin-managed"
+      "description": "Store metadata (/config/store), admin-managed"
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "Payment card details (/settings/payment), admin-managed"
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User profile and saved delivery details"
+      "description": "User profile (UID-keyed and phone-keyed +998...)"
     },
     "/users/{userId}/cart/{bookId}": {
       "schema": { "$ref": "#/entities/CartItem" },
@@ -143,7 +191,11 @@
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/BookOrder" },
-      "description": "Customer book orders (owner read/create/cancel, admin manage)"
+      "description": "Customer book orders (owner read/create/re-upload/cancel, admin manage)"
+    },
+    "/pending_checkouts/{checkoutId}": {
+      "schema": { "$ref": "#/entities/PendingCheckout" },
+      "description": "Temporary app-to-bot checkout carts"
     }
   }
 }

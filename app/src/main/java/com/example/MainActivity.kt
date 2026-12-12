@@ -61,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.configureAppCheck
 import com.example.auth.AuthScreen
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.signOut
@@ -68,6 +69,7 @@ import com.example.data.AdminConfig
 import com.example.data.CsvCatalogLoader
 import com.example.data.IqroRepository
 import com.example.data.OrderStatus
+import com.example.data.ThemePreferences
 import com.example.data.UiState
 import com.example.ui.IqroViewModel
 import com.example.ui.screens.AdminScreen
@@ -99,17 +101,31 @@ private enum class IqroDestination(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
-            IqroTheme {
-                AppNavigation()
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val themePrefs = remember(context) { ThemePreferences(context) }
+            val isDarkMode by themePrefs.darkModeFlow.collectAsStateWithLifecycle(initialValue = false)
+
+            IqroTheme(darkTheme = isDarkMode) {
+                AppNavigation(
+                    isDarkMode = isDarkMode,
+                    onToggleDarkMode = { enabled ->
+                        scope.launch { themePrefs.setDarkMode(enabled) }
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-fun AppNavigation() {
+fun AppNavigation(
+    isDarkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -146,6 +162,8 @@ fun AppNavigation() {
                 userDisplayName = user.displayName ?: "",
                 userEmail = user.email ?: "",
                 isAdmin = isAdmin,
+                isDarkMode = isDarkMode,
+                onToggleDarkMode = onToggleDarkMode,
                 onSignOut = {
                     signOut(credentialManager = credentialManager, scope = scope)
                 }
@@ -161,6 +179,8 @@ private fun IqroMainShell(
     userDisplayName: String,
     userEmail: String,
     isAdmin: Boolean,
+    isDarkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit,
     onSignOut: () -> Unit
 ) {
     val viewModel: IqroViewModel = viewModel(
@@ -187,6 +207,7 @@ private fun IqroMainShell(
     val filteredBooks by viewModel.filteredBooks.collectAsStateWithLifecycle()
     val cloudBookCount by viewModel.cloudBookCount.collectAsStateWithLifecycle()
     val storeConfig by viewModel.storeConfig.collectAsStateWithLifecycle()
+    val paymentSettings by viewModel.paymentSettings.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
@@ -196,6 +217,7 @@ private fun IqroMainShell(
     val adminOrdersState by viewModel.adminOrdersState.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val isActionBusy by viewModel.isActionBusy.collectAsStateWithLifecycle()
+    val aiExtractionState by viewModel.aiExtractionState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -227,12 +249,12 @@ private fun IqroMainShell(
 
     val cartBadgeCount = (cartState as? UiState.Success)?.data?.sumOf { it.quantity }?.toInt() ?: 0
     val activeOrdersCount = (ordersState as? UiState.Success)?.data?.count {
-        val status = it.statusEnum()
-        status != OrderStatus.DELIVERED && status != OrderStatus.CANCELLED
+        !it.statusEnum().isTerminal()
     } ?: 0
     val pendingAdminOrdersCount = if (isAdmin) {
         (adminOrdersState as? UiState.Success)?.data?.count {
-            it.statusEnum() == OrderStatus.PENDING
+            val status = it.statusEnum()
+            status == OrderStatus.PENDING || status == OrderStatus.PAYMENT_REVIEW
         } ?: 0
     } else 0
 
@@ -339,32 +361,49 @@ private fun IqroMainShell(
                             cartState = cartState,
                             userProfile = userProfile,
                             storeConfig = storeConfig,
+                            paymentSettings = paymentSettings,
                             defaultDisplayName = userDisplayName,
                             isActionBusy = isActionBusy,
                             onUpdateQuantity = viewModel::updateCartQuantity,
                             onRemoveItem = viewModel::removeFromCart,
                             onBrowseCatalog = { currentDestination = IqroDestination.CATALOG },
-                            onPlaceOrder = { items, name, phone, delivery, city, addr, tg, pay, notes, onSuccess ->
+                            onPlaceOrder = { items, name, phone, delivery, region, district, addr, pay, receiptBytes, notes, onSuccess ->
                                 viewModel.placeOrder(
                                     cartItems = items,
                                     recipientName = name,
                                     phone = phone,
                                     deliveryType = delivery,
-                                    city = city,
+                                    region = region,
+                                    district = district,
                                     address = addr,
-                                    telegramHandle = tg,
                                     paymentMethod = pay,
+                                    receiptBytes = receiptBytes,
                                     notes = notes
                                 ) { orderCode ->
                                     onSuccess(orderCode)
                                     currentDestination = IqroDestination.ORDERS
                                 }
+                            },
+                            onCreatePendingCheckout = viewModel::createPendingCheckoutForTelegram,
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
                             }
                         )
                         IqroDestination.ORDERS -> OrdersScreen(
                             ordersState = ordersState,
                             isActionBusy = isActionBusy,
                             onCancelOrder = viewModel::cancelOrder,
+                            onReuploadReceipt = { order, bytes ->
+                                viewModel.reuploadRejectedReceipt(order, bytes)
+                            },
+                            onReorder = { order ->
+                                viewModel.reorderFromOrder(order) {
+                                    currentDestination = IqroDestination.CART
+                                }
+                            },
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
                             onBrowseCatalog = { currentDestination = IqroDestination.CATALOG }
                         )
                         IqroDestination.ADMIN -> if (isAdmin) {
@@ -373,21 +412,31 @@ private fun IqroMainShell(
                                 booksState = booksState,
                                 cloudBookCount = cloudBookCount,
                                 storeConfig = storeConfig,
+                                paymentSettings = paymentSettings,
                                 isActionBusy = isActionBusy,
+                                aiExtractionState = aiExtractionState,
+                                onAnalyzeCoverWithAi = viewModel::analyzeBookCoverWithAi,
+                                onClearAiState = viewModel::clearAiExtraction,
                                 onSyncBundledCsv = viewModel::syncBundledCsvCatalog,
                                 onImportCustomCsv = viewModel::importBooksList,
+                                onUploadBookCover = viewModel::uploadCoverForExistingBook,
                                 onAddBook = viewModel::addBookToCatalog,
                                 onUpdateBook = viewModel::updateBookInCatalog,
                                 onToggleBookActive = viewModel::toggleBookActive,
                                 onDeleteBook = viewModel::deleteBookFromCatalog,
+                                onConfirmPayment = viewModel::confirmPaymentAndDecrementStock,
+                                onRejectReceipt = viewModel::rejectOrderReceipt,
                                 onUpdateOrder = viewModel::updateOrderByAdmin,
-                                onSaveStoreConfig = viewModel::saveStoreConfig
+                                onSaveStoreConfig = viewModel::saveStoreConfig,
+                                onSavePaymentSettings = viewModel::savePaymentSettings
                             )
                         }
                         IqroDestination.PROFILE -> ProfileScreen(
                             displayName = userDisplayName,
                             email = userEmail,
                             isAdmin = isAdmin,
+                            isDarkMode = isDarkMode,
+                            onToggleDarkMode = onToggleDarkMode,
                             storeConfig = storeConfig,
                             userProfile = userProfile,
                             isActionBusy = isActionBusy,

@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,18 +18,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.AlertDialog
@@ -35,8 +44,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,25 +75,32 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.BookImageUtils
+import com.example.ai.ExtractedBookInfo
 import com.example.data.Book
 import com.example.data.BookCategory
 import com.example.data.BookOrder
 import com.example.data.CoverPalette
 import com.example.data.CsvCatalogLoader
 import com.example.data.OrderStatus
+import com.example.data.PaymentSettings
 import com.example.data.StoreConfig
 import com.example.data.UiState
 import com.example.data.formatUzs
+import com.example.ui.components.BookCoverArt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class AdminTab(val label: String) {
     ORDERS("Buyurtmalar"),
     BOOKS("Kitoblar"),
-    STORE("Doʻkon")
+    STORE("Sozlamalar")
 }
 
 private enum class AdminOrderFilter(val label: String) {
     ALL("Barchasi"),
-    NEW("Yangi"),
+    NEW("Chek / Yangi"),
     ACTIVE("Jarayonda"),
     DONE("Yakunlangan")
 }
@@ -94,12 +112,18 @@ fun AdminScreen(
     booksState: UiState<List<Book>>,
     cloudBookCount: Int,
     storeConfig: StoreConfig,
+    paymentSettings: PaymentSettings,
     isActionBusy: Boolean,
+    aiExtractionState: UiState<ExtractedBookInfo>?,
+    onAnalyzeCoverWithAi: (Bitmap) -> Unit,
+    onClearAiState: () -> Unit,
     onSyncBundledCsv: () -> Unit,
     onImportCustomCsv: (List<Book>) -> Unit,
+    onUploadBookCover: (Book, ByteArray) -> Unit,
     onAddBook: (
         title: String,
         author: String,
+        publisher: String,
         category: BookCategory,
         description: String,
         priceUzs: Long,
@@ -110,11 +134,14 @@ fun AdminScreen(
         stockCount: Long,
         coverPalette: CoverPalette,
         featured: Boolean,
+        imageBytes: ByteArray?,
         onDone: () -> Unit
     ) -> Unit,
-    onUpdateBook: (Book, () -> Unit) -> Unit,
+    onUpdateBook: (Book, ByteArray?, () -> Unit) -> Unit,
     onToggleBookActive: (Book) -> Unit,
     onDeleteBook: (Book) -> Unit,
+    onConfirmPayment: (BookOrder, () -> Unit) -> Unit,
+    onRejectReceipt: (BookOrder, String, () -> Unit) -> Unit,
     onUpdateOrder: (
         order: BookOrder,
         nextStatus: OrderStatus,
@@ -126,14 +153,20 @@ fun AdminScreen(
         note: String,
         onDone: () -> Unit
     ) -> Unit,
-    onSaveStoreConfig: (StoreConfig) -> Unit
+    onSaveStoreConfig: (StoreConfig) -> Unit,
+    onSavePaymentSettings: (cardNumber: String, cardHolder: String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var selectedTab by remember { mutableStateOf(AdminTab.ORDERS) }
     var editingOrder by remember { mutableStateOf<BookOrder?>(null) }
     var editingBook by remember { mutableStateOf<Book?>(null) }
     var showCreateBookSheet by remember { mutableStateOf(false) }
     var bookToDelete by remember { mutableStateOf<Book?>(null) }
+    var quickCoverTargetBook by remember { mutableStateOf<Book?>(null) }
+    var showQuickCoverSourceDialog by remember { mutableStateOf<Book?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     val csvPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -141,6 +174,41 @@ fun AdminScreen(
         if (uri != null) {
             val parsed = CsvCatalogLoader.loadFromUri(context, uri)
             onImportCustomCsv(parsed)
+        }
+    }
+
+    val quickGalleryPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val target = quickCoverTargetBook
+        if (uri != null && target != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    BookImageUtils.compressJpegBytes(context, uri, maxDim = 1280, quality = 82)
+                }
+                if (bytes != null) {
+                    onUploadBookCover(target, bytes)
+                }
+                quickCoverTargetBook = null
+            }
+        }
+    }
+
+    val quickCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val target = quickCoverTargetBook
+        val camUri = pendingCameraUri
+        if (success && target != null && camUri != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    BookImageUtils.compressJpegBytes(context, camUri, maxDim = 1280, quality = 82)
+                }
+                if (bytes != null) {
+                    onUploadBookCover(target, bytes)
+                }
+                quickCoverTargetBook = null
+            }
         }
     }
 
@@ -175,15 +243,24 @@ fun AdminScreen(
                 onPickCsvClick = {
                     csvPickerLauncher.launch(arrayOf("text/*", "text/csv", "application/csv"))
                 },
-                onAddClick = { showCreateBookSheet = true },
-                onEditClick = { editingBook = it },
+                onAddClick = {
+                    onClearAiState()
+                    showCreateBookSheet = true
+                },
+                onQuickCoverClick = { book -> showQuickCoverSourceDialog = book },
+                onEditClick = { book ->
+                    onClearAiState()
+                    editingBook = book
+                },
                 onToggleActive = onToggleBookActive,
                 onDeleteClick = { bookToDelete = it }
             )
-            AdminTab.STORE -> AdminStoreConfigSection(
+            AdminTab.STORE -> AdminStoreAndPaymentSection(
                 storeConfig = storeConfig,
+                paymentSettings = paymentSettings,
                 isBusy = isActionBusy,
-                onSave = onSaveStoreConfig
+                onSaveStoreConfig = onSaveStoreConfig,
+                onSavePaymentSettings = onSavePaymentSettings
             )
         }
     }
@@ -197,6 +274,12 @@ fun AdminScreen(
             AdminOrderActionSheet(
                 order = order,
                 isBusy = isActionBusy,
+                onConfirmPayment = {
+                    onConfirmPayment(order) { editingOrder = null }
+                },
+                onRejectReceipt = { reason ->
+                    onRejectReceipt(order, reason) { editingOrder = null }
+                },
                 onApply = { nextStatus, trek, fee, courier, phone, eta, note ->
                     onUpdateOrder(order, nextStatus, trek, fee, courier, phone, eta, note) {
                         editingOrder = null
@@ -219,13 +302,16 @@ fun AdminScreen(
             AdminBookFormSheet(
                 initialBook = editingBook,
                 isBusy = isActionBusy,
-                onSaveNew = { title, author, cat, desc, price, pages, year, lang, isbn, stock, palette, featured ->
-                    onAddBook(title, author, cat, desc, price, pages, year, lang, isbn, stock, palette, featured) {
+                aiExtractionState = aiExtractionState,
+                onAnalyzeCoverWithAi = onAnalyzeCoverWithAi,
+                onClearAiState = onClearAiState,
+                onSaveNew = { title, author, publisher, cat, desc, price, pages, year, lang, isbn, stock, palette, featured, imageBytes ->
+                    onAddBook(title, author, publisher, cat, desc, price, pages, year, lang, isbn, stock, palette, featured, imageBytes) {
                         showCreateBookSheet = false
                     }
                 },
-                onUpdateExisting = { updated ->
-                    onUpdateBook(updated) {
+                onUpdateExisting = { updated, imageBytes ->
+                    onUpdateBook(updated, imageBytes) {
                         editingBook = null
                     }
                 },
@@ -235,6 +321,49 @@ fun AdminScreen(
                 }
             )
         }
+    }
+
+    showQuickCoverSourceDialog?.let { targetBook ->
+        AlertDialog(
+            onDismissRequest = { showQuickCoverSourceDialog = null },
+            title = { Text("Muqova rasmini yuklash") },
+            text = { Text("«${targetBook.title}» uchun kamera yoki galereyadan rasm tanlang.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        quickCoverTargetBook = targetBook
+                        showQuickCoverSourceDialog = null
+                        val uri = createCameraCaptureUri(context)
+                        pendingCameraUri = uri
+                        quickCameraLauncher.launch(uri)
+                    }
+                ) {
+                    Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Kamera")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { showQuickCoverSourceDialog = null }) {
+                        Text("Yopish")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            quickCoverTargetBook = targetBook
+                            showQuickCoverSourceDialog = null
+                            quickGalleryPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    ) {
+                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Galereya")
+                    }
+                }
+            }
+        )
     }
 
     bookToDelete?.let { book ->
@@ -277,25 +406,25 @@ private fun AdminOrdersSection(
         }
         is UiState.Success -> {
             val orders = ordersState.data
-            val newCount = orders.count { it.statusEnum() == OrderStatus.PENDING }
+            val newCount = orders.count {
+                it.statusEnum() == OrderStatus.PENDING || it.statusEnum() == OrderStatus.PAYMENT_REVIEW
+            }
             val activeCount = orders.count {
                 it.statusEnum() in listOf(OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.ON_THE_WAY)
             }
             val doneCount = orders.count {
-                it.statusEnum() == OrderStatus.DELIVERED || it.statusEnum() == OrderStatus.CANCELLED
+                it.statusEnum().isTerminal() || it.statusEnum() == OrderStatus.REJECTED
             }
 
             val filtered = remember(orders, filter) {
                 orders.filter { order ->
                     when (filter) {
                         AdminOrderFilter.ALL -> true
-                        AdminOrderFilter.NEW -> order.statusEnum() == OrderStatus.PENDING
+                        AdminOrderFilter.NEW -> order.statusEnum() in listOf(OrderStatus.PENDING, OrderStatus.PAYMENT_REVIEW)
                         AdminOrderFilter.ACTIVE -> order.statusEnum() in listOf(
                             OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.ON_THE_WAY
                         )
-                        AdminOrderFilter.DONE -> order.statusEnum() in listOf(
-                            OrderStatus.DELIVERED, OrderStatus.CANCELLED
-                        )
+                        AdminOrderFilter.DONE -> order.statusEnum().isTerminal() || order.statusEnum() == OrderStatus.REJECTED
                     }
                 }
             }
@@ -310,14 +439,14 @@ private fun AdminOrdersSection(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        AdminKpiCard("Yangi", "$newCount", Modifier.weight(1f))
+                        AdminKpiCard("Tekshiruvda", "$newCount", Modifier.weight(1f))
                         AdminKpiCard("Jarayonda", "$activeCount", Modifier.weight(1f))
                         AdminKpiCard("Yakunlangan", "$doneCount", Modifier.weight(1f))
                     }
                 }
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AdminOrderFilter.entries.forEach { f ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(AdminOrderFilter.entries) { f ->
                             FilterChip(
                                 selected = filter == f,
                                 onClick = { filter = f },
@@ -367,13 +496,13 @@ private fun AdminOrdersSection(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Surface(
-                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                         shape = RoundedCornerShape(8.dp)
                                     ) {
                                         Text(
                                             text = order.statusEnum().label,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
                                     }
@@ -384,24 +513,43 @@ private fun AdminOrdersSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "${order.city}, ${order.address}",
+                                    text = "${order.effectiveLocationLabel()}, ${order.address}",
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (order.trekCode.isNotBlank()) {
-                                    Text(
-                                        text = "Trek: ${order.trekCode}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.secondary
-                                    )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (order.receiptUrl.isNotBlank()) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Chek mavjud",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    val trackCode = order.effectiveTrackingCode()
+                                    if (trackCode.isNotBlank()) {
+                                        Text(
+                                            text = "Trek: $trackCode",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "${order.itemCount} ta kitob",
+                                        text = "${order.itemCount} ta kitob • ${order.source}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -446,19 +594,27 @@ private fun AdminBooksSection(
     onSyncBundledCsv: () -> Unit,
     onPickCsvClick: () -> Unit,
     onAddClick: () -> Unit,
+    onQuickCoverClick: (Book) -> Unit,
     onEditClick: (Book) -> Unit,
     onToggleActive: (Book) -> Unit,
     onDeleteClick: (Book) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var onlyMissingCovers by remember { mutableStateOf(false) }
+
     val allBooks = (booksState as? UiState.Success)?.data ?: emptyList()
-    val filtered = remember(allBooks, query) {
+    val missingCoversCount = remember(allBooks) { allBooks.count { it.imageUrl.isBlank() } }
+
+    val filtered = remember(allBooks, query, onlyMissingCovers) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) allBooks
-        else allBooks.filter {
-            it.title.lowercase().contains(q) ||
-                it.author.lowercase().contains(q) ||
-                it.categoryEnum().label.lowercase().contains(q)
+        allBooks.filter { book ->
+            val matchesCover = !onlyMissingCovers || book.imageUrl.isBlank()
+            val matchesQuery = q.isEmpty() ||
+                book.title.lowercase().contains(q) ||
+                book.author.lowercase().contains(q) ||
+                book.publisher.lowercase().contains(q) ||
+                book.categoryEnum().label.lowercase().contains(q)
+            matchesCover && matchesQuery
         }
     }
 
@@ -469,7 +625,7 @@ private fun AdminBooksSection(
     ) {
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -480,7 +636,7 @@ private fun AdminBooksSection(
                         Column {
                             Text("Raqamli kitoblar bazasi", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "Bulutli bazada: $cloudBookCount ta • Ilovada koʻrinmoqda: ${allBooks.size} ta",
+                                text = "Bulutli: $cloudBookCount ta • Rasmsiz: $missingCoversCount ta",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -512,22 +668,33 @@ private fun AdminBooksSection(
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Yangi kitob qoʻshish")
+                        Text("Yangi kitob qoʻshish (AI + Kamera)")
                     }
                 }
             }
         }
 
         item {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Ombor ichidan qidirish…") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Ombor ichidan qidirish…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FilterChip(
+                    selected = onlyMissingCovers,
+                    onClick = { onlyMissingCovers = !onlyMissingCovers },
+                    label = { Text("Rasmsiz kitoblar ($missingCoversCount)") },
+                    leadingIcon = {
+                        Icon(Icons.Filled.ImageNotSupported, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    modifier = Modifier.testTag("admin_filter_missing_covers")
+                )
+            }
         }
 
         items(filtered, key = { it.id }) { book ->
@@ -541,10 +708,20 @@ private fun AdminBooksSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    BookCoverArt(
+                        title = book.title,
+                        author = book.displayAuthor(),
+                        palette = book.paletteEnum(),
+                        compact = true,
+                        imageUrl = book.imageUrl,
+                        publisher = book.publisher,
+                        categoryLabel = book.categoryEnum().label,
+                        modifier = Modifier.size(width = 48.dp, height = 68.dp)
+                    )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(
-                            text = "${book.displayAuthor()} • ${book.categoryEnum().label}",
+                            text = "${book.displayAuthor()} • ${book.displayBadgeLabel()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -554,6 +731,13 @@ private fun AdminBooksSection(
                             text = "${formatUzs(book.priceUzs)} • Zaxira: ${book.stockCount}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(onClick = { onQuickCoverClick(book) }) {
+                        Icon(
+                            Icons.Filled.AddAPhoto,
+                            contentDescription = "Rasm yuklash",
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                     Switch(
@@ -573,25 +757,32 @@ private fun AdminBooksSection(
 }
 
 @Composable
-private fun AdminStoreConfigSection(
+private fun AdminStoreAndPaymentSection(
     storeConfig: StoreConfig,
+    paymentSettings: PaymentSettings,
     isBusy: Boolean,
-    onSave: (StoreConfig) -> Unit
+    onSaveStoreConfig: (StoreConfig) -> Unit,
+    onSavePaymentSettings: (cardNumber: String, cardHolder: String) -> Unit
 ) {
+    var cardNumber by remember(paymentSettings) { mutableStateOf(paymentSettings.cardNumber) }
+    var cardHolder by remember(paymentSettings) { mutableStateOf(paymentSettings.cardHolder) }
+
     var storeName by remember(storeConfig) { mutableStateOf(storeConfig.storeName) }
     var botUsername by remember(storeConfig) { mutableStateOf(storeConfig.botUsername) }
     var phone by remember(storeConfig) { mutableStateOf(storeConfig.phone) }
     var pickupAddress by remember(storeConfig) { mutableStateOf(storeConfig.pickupAddress) }
     var announcement by remember(storeConfig) { mutableStateOf(storeConfig.announcement) }
-    var cardInfo by remember(storeConfig) { mutableStateOf(storeConfig.cardInfo) }
 
+    LaunchedEffect(paymentSettings) {
+        if (paymentSettings.cardNumber.isNotBlank()) cardNumber = paymentSettings.cardNumber
+        if (paymentSettings.cardHolder.isNotBlank()) cardHolder = paymentSettings.cardHolder
+    }
     LaunchedEffect(storeConfig) {
         storeName = storeConfig.storeName
         botUsername = storeConfig.botUsername
         phone = storeConfig.phone
         pickupAddress = storeConfig.pickupAddress
         announcement = storeConfig.announcement
-        cardInfo = storeConfig.cardInfo
     }
 
     Column(
@@ -599,8 +790,57 @@ private fun AdminStoreConfigSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Payment Settings Card (settings/payment)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CreditCard, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Toʻlov sozlamalari (settings/payment)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    text = "Mijozlar oldindan toʻlov qilganda koʻrinadigan karta raqami va egasini shu yerdan kodga tegmasdan almashtiring.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = cardNumber,
+                    onValueChange = { cardNumber = it },
+                    label = { Text("Karta raqami *") },
+                    placeholder = { Text("8600 0000 0000 0000") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_card_number_input")
+                )
+                OutlinedTextField(
+                    value = cardHolder,
+                    onValueChange = { cardHolder = it },
+                    label = { Text("Karta egasi *") },
+                    placeholder = { Text("Abdurashid Baxtiyorov") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_card_holder_input")
+                )
+                Button(
+                    onClick = { onSavePaymentSettings(cardNumber, cardHolder) },
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_save_payment_button")
+                ) {
+                    Text("Karta sozlamalarini saqlash")
+                }
+            }
+        }
+
+        HorizontalDivider()
+
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(8.dp))
@@ -618,7 +858,7 @@ private fun AdminStoreConfigSection(
             value = botUsername,
             onValueChange = { botUsername = it },
             label = { Text("Telegram bot @username") },
-            placeholder = { Text("@iqrokitoblar_bot") },
+            placeholder = { Text("@iqroquvakitoblarbot") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -637,14 +877,6 @@ private fun AdminStoreConfigSection(
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
-            value = cardInfo,
-            onValueChange = { cardInfo = it },
-            label = { Text("Toʻlov karta maʻlumoti (ixtiyoriy)") },
-            placeholder = { Text("8600 **** **** **** • Ism") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
             value = announcement,
             onValueChange = { announcement = it },
             label = { Text("Katalog eʼloni (ixtiyoriy)") },
@@ -655,14 +887,13 @@ private fun AdminStoreConfigSection(
 
         Button(
             onClick = {
-                onSave(
+                onSaveStoreConfig(
                     storeConfig.copy(
                         storeName = storeName,
                         botUsername = botUsername,
                         phone = phone,
                         pickupAddress = pickupAddress,
-                        announcement = announcement,
-                        cardInfo = cardInfo
+                        announcement = announcement
                     )
                 )
             },
@@ -673,7 +904,7 @@ private fun AdminStoreConfigSection(
             if (isBusy) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
             } else {
-                Text("Sozlamalarni saqlash")
+                Text("Doʻkon sozlamalarini saqlash")
             }
         }
     }

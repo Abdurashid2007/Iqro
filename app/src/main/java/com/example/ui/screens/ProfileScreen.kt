@@ -24,9 +24,11 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,21 +58,25 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.StoreConfig
 import com.example.data.UserProfile
+import com.example.data.UzbekistanRegions
+import com.example.ui.components.RegionDistrictSelector
 
 @Composable
 fun ProfileScreen(
     displayName: String,
     email: String,
     isAdmin: Boolean,
+    isDarkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit,
     storeConfig: StoreConfig,
     userProfile: UserProfile?,
     isActionBusy: Boolean,
     onSaveProfile: (
         fullName: String,
         phone: String,
-        city: String,
-        address: String,
-        telegramHandle: String
+        region: String,
+        district: String,
+        address: String
     ) -> Unit,
     onOpenAdminTab: () -> Unit,
     onOpenTelegramError: (String) -> Unit,
@@ -82,25 +89,25 @@ fun ProfileScreen(
         mutableStateOf(userProfile?.fullName?.ifBlank { displayName } ?: displayName)
     }
     var phone by remember(userProfile) {
-        mutableStateOf(userProfile?.phone ?: "")
+        mutableStateOf(userProfile?.phone ?: "+998")
     }
-    var city by remember(userProfile) {
-        mutableStateOf(userProfile?.defaultCity?.ifBlank { "Fargʻona (Quva)" } ?: "Fargʻona (Quva)")
+    var region by remember(userProfile) {
+        mutableStateOf(userProfile?.effectiveRegion() ?: UzbekistanRegions.FERGANA_REGION)
+    }
+    var district by remember(userProfile) {
+        mutableStateOf(userProfile?.effectiveDistrict() ?: UzbekistanRegions.QUVA_DISTRICT)
     }
     var address by remember(userProfile) {
-        mutableStateOf(userProfile?.defaultAddress ?: "")
-    }
-    var telegramHandle by remember(userProfile) {
-        mutableStateOf(userProfile?.telegramHandle ?: "")
+        mutableStateOf(userProfile?.effectiveAddress() ?: "")
     }
 
     LaunchedEffect(userProfile) {
         userProfile?.let {
             if (it.fullName.isNotBlank()) fullName = it.fullName
-            phone = it.phone
-            if (it.defaultCity.isNotBlank()) city = it.defaultCity
-            address = it.defaultAddress
-            telegramHandle = it.telegramHandle
+            if (it.phone.isNotBlank()) phone = it.phone
+            if (it.effectiveRegion().isNotBlank()) region = it.effectiveRegion()
+            if (it.effectiveDistrict().isNotBlank()) district = it.effectiveDistrict()
+            address = it.effectiveAddress()
         }
     }
 
@@ -118,7 +125,7 @@ fun ProfileScreen(
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -155,11 +162,63 @@ fun ProfileScreen(
                 }
             }
 
+            // Light / Dark Mode Switch Card
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isDarkMode) Icons.Filled.DarkMode else Icons.Filled.LightMode,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(10.dp).size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = if (isDarkMode) "Tungi rejim yoqilgan" else "Yorugʻ rejim (Asosiy)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Ilova koʻrinishini yorugʻ yoki tungi mavzuga oʻtkazing",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = isDarkMode,
+                        onCheckedChange = onToggleDarkMode,
+                        modifier = Modifier.testTag("theme_mode_switch")
+                    )
+                }
+            }
+
             if (isAdmin) {
                 Card(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -171,7 +230,7 @@ fun ProfileScreen(
                             Icon(
                                 imageVector = Icons.Filled.AdminPanelSettings,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
@@ -181,9 +240,9 @@ fun ProfileScreen(
                             )
                         }
                         Text(
-                            text = "Sizning Google hisobingiz doʻkon egasi sifatida tasdiqlangan. Buyurtmalar, kitoblar bazasi va Telegram bot sozlamalarini boshqarishingiz mumkin.",
+                            text = "Sizning Google hisobingiz doʻkon egasi sifatida tasdiqlangan. Kitob rasmlari, AI kiritish, cheklar va toʻlov sozlamalarini boshqarishingiz mumkin.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Button(
                             onClick = onOpenAdminTab,
@@ -253,7 +312,7 @@ fun ProfileScreen(
                 }
             }
 
-            // Saved Delivery Profile Form
+            // Saved Delivery Profile Form (No @username, No duplicate city field)
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
@@ -290,37 +349,33 @@ fun ProfileScreen(
                     OutlinedTextField(
                         value = phone,
                         onValueChange = { phone = it },
-                        label = { Text("Telefon raqami") },
+                        label = { Text("Telefon raqami (+998...)") },
+                        leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = telegramHandle,
-                        onValueChange = { telegramHandle = it },
-                        label = { Text("Telegram @username") },
-                        placeholder = { Text("@iqro_foydalanuvchi") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+
+                    RegionDistrictSelector(
+                        selectedRegion = region,
+                        selectedDistrict = district,
+                        onRegionDistrictChanged = { nextRegion, nextDistrict ->
+                            region = nextRegion
+                            district = nextDistrict
+                        }
                     )
-                    OutlinedTextField(
-                        value = city,
-                        onValueChange = { city = it },
-                        label = { Text("Shahar / Tuman") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
                     OutlinedTextField(
                         value = address,
                         onValueChange = { address = it },
-                        label = { Text("Manzil") },
+                        label = { Text("Koʻcha / Mahalla / Pochta boʻlimi") },
                         minLines = 2,
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     Button(
-                        onClick = { onSaveProfile(fullName, phone, city, address, telegramHandle) },
+                        onClick = { onSaveProfile(fullName, phone, region, district, address) },
                         enabled = !isActionBusy,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -339,39 +394,6 @@ fun ProfileScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Maʻlumotlarni saqlash")
                         }
-                    }
-                }
-            }
-
-            // Google Play Store Readiness Info Card
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Verified,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Google Play talablariga mos",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Ilova faqat zarur ruxsatnomalar (INTERNET), moslashuvchan ikona, Target SDK 36 va xavfsiz bulutli saqlash standartlari asosida tayyorlangan.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }

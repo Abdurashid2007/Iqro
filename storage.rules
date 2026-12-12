@@ -1,0 +1,41 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             'email' in request.auth.token &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email == "abdurashidbakhtiyarov316@gmail.com" &&
+             request.auth.token.email_verified == true;
+    }
+
+    // Kitob muqovalari: hamma o'qiy oladi, faqat admin yuklaydi/o'chiradi
+    match /books/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdmin() &&
+                      (request.resource == null ||
+                       (request.resource.size < 10 * 1024 * 1024 &&
+                        request.resource.contentType.matches('image/.*')));
+    }
+
+    // To'lov cheklari: egasi va admin ko'radi, faqat egasi rasm yuklaydi
+    match /receipts/{userId}/{allPaths=**} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if isSignedIn() &&
+                      request.auth.uid == userId &&
+                      request.resource != null &&
+                      request.resource.size < 10 * 1024 * 1024 &&
+                      request.resource.contentType.matches('image/.*');
+    }
+
+    // Boshqa barcha yo'llar yopiq
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

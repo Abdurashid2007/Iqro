@@ -1,8 +1,11 @@
 package com.example.ui
 
+import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.BookCoverAiAnalyzer
+import com.example.ai.ExtractedBookInfo
 import com.example.data.Book
 import com.example.data.BookCategory
 import com.example.data.BookOrder
@@ -12,6 +15,7 @@ import com.example.data.DeliveryType
 import com.example.data.IqroRepository
 import com.example.data.OrderStatus
 import com.example.data.PaymentMethod
+import com.example.data.PaymentSettings
 import com.example.data.StoreConfig
 import com.example.data.UiState
 import com.example.data.UserProfile
@@ -41,7 +45,8 @@ class IqroViewModel(
     private val repository: IqroRepository,
     private val currentUserId: String,
     val isAdmin: Boolean,
-    private val bundledCsvBooks: List<Book>
+    private val bundledCsvBooks: List<Book>,
+    private val aiAnalyzer: BookCoverAiAnalyzer = BookCoverAiAnalyzer()
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
@@ -59,6 +64,9 @@ class IqroViewModel(
     private val _isActionBusy = MutableStateFlow(false)
     val isActionBusy: StateFlow<Boolean> = _isActionBusy.asStateFlow()
 
+    private val _aiExtractionState = MutableStateFlow<UiState<ExtractedBookInfo>?>(null)
+    val aiExtractionState: StateFlow<UiState<ExtractedBookInfo>?> = _aiExtractionState.asStateFlow()
+
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
@@ -69,12 +77,18 @@ class IqroViewModel(
             initialValue = StoreConfig()
         )
 
+    val paymentSettings: StateFlow<PaymentSettings> = repository.observePaymentSettings()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = PaymentSettings()
+        )
+
     private val firestoreBooksFlow = repository.observeBooks(isAdmin = isAdmin)
         .map<List<Book>, UiState<List<Book>>> { cloudBooks ->
             if (cloudBooks.isNotEmpty()) {
                 UiState.Success(cloudBooks)
             } else {
-                // Fall back seamlessly to the bundled 483-book CSV catalog until Admin syncs to cloud
                 UiState.Success(bundledCsvBooks)
             }
         }
@@ -119,10 +133,11 @@ class IqroViewModel(
         val filtered = allBooks.filter { book ->
             val matchesVisible = isAdmin || book.active
             val matchesCategory = category == BookCategory.ALL || book.category == category.key
-            val matchesStock = !inStockOnly || book.stockCount > 0L
+            val matchesStock = !inStockOnly || book.isAvailable
             val matchesQuery = q.isEmpty() ||
                 book.title.lowercase().contains(q) ||
                 book.author.lowercase().contains(q) ||
+                book.publisher.lowercase().contains(q) ||
                 book.isbn.lowercase().contains(q) ||
                 book.categoryEnum().label.lowercase().contains(q)
             matchesVisible && matchesCategory && matchesStock && matchesQuery
@@ -241,7 +256,7 @@ class IqroViewModel(
     }
 
     fun addToCart(book: Book, quantity: Long = 1L) {
-        if (book.stockCount <= 0L) {
+        if (!book.isAvailable) {
             _events.tryEmit("Uzr, ushbu kitob vaqtincha tugagan")
             return
         }
@@ -252,6 +267,27 @@ class IqroViewModel(
                 }
                 .onFailure {
                     _events.tryEmit(it.localizedMessage ?: "Savatga qoʻshishda xatolik")
+                }
+        }
+    }
+
+    fun reorderFromOrder(order: BookOrder, onGoToCart: () -> Unit) {
+        val currentBooks = (booksState.value as? UiState.Success)?.data ?: bundledCsvBooks
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.addLineItemsToCart(currentUserId, order.decodedItems(), currentBooks)
+                .onSuccess { count ->
+                    _isActionBusy.value = false
+                    if (count > 0) {
+                        _events.tryEmit("$count ta kitob savatga qoʻshildi")
+                        onGoToCart()
+                    } else {
+                        _events.tryEmit("Kitoblarni savatga qaytarib boʻlmadi")
+                    }
+                }
+                .onFailure { err ->
+                    _isActionBusy.value = false
+                    _events.tryEmit(err.localizedMessage ?: "Qayta buyurtmada xatolik")
                 }
         }
     }
@@ -279,10 +315,11 @@ class IqroViewModel(
         recipientName: String,
         phone: String,
         deliveryType: DeliveryType,
-        city: String,
+        region: String,
+        district: String,
         address: String,
-        telegramHandle: String,
         paymentMethod: PaymentMethod,
+        receiptBytes: ByteArray?,
         notes: String,
         onOrderPlaced: (String) -> Unit
     ) {
@@ -294,19 +331,69 @@ class IqroViewModel(
                 recipientName = recipientName,
                 phone = phone,
                 deliveryType = deliveryType,
-                city = city,
+                region = region,
+                district = district,
                 address = address,
-                telegramHandle = telegramHandle,
                 paymentMethod = paymentMethod,
+                receiptBytes = receiptBytes,
                 notes = notes
             ).onSuccess { orderCode ->
                 _isActionBusy.value = false
-                _events.tryEmit("Buyurtma $orderCode muvaffaqiyatli qabul qilindi!")
+                _events.tryEmit("Buyurtma $orderCode muvaffaqiyatli yuborildi!")
                 onOrderPlaced(orderCode)
             }.onFailure { err ->
                 _isActionBusy.value = false
                 _events.tryEmit(err.localizedMessage ?: "Buyurtma berishda xatolik")
             }
+        }
+    }
+
+    fun createPendingCheckoutForTelegram(
+        cartItems: List<CartItem>,
+        recipientName: String,
+        phone: String,
+        region: String,
+        district: String,
+        address: String,
+        onReady: (deepLink: String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.createPendingCheckout(
+                userId = currentUserId,
+                cartItems = cartItems,
+                recipientName = recipientName,
+                phone = phone,
+                region = region,
+                district = district,
+                address = address
+            ).onSuccess { checkoutId ->
+                _isActionBusy.value = false
+                onReady(storeConfig.value.botCheckoutDeepLink(checkoutId))
+            }.onFailure { err ->
+                _isActionBusy.value = false
+                _events.tryEmit(err.localizedMessage ?: "Telegram botga yuborishda xatolik")
+            }
+        }
+    }
+
+    fun reuploadRejectedReceipt(
+        order: BookOrder,
+        receiptBytes: ByteArray,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.reuploadRejectedReceipt(currentUserId, order, receiptBytes)
+                .onSuccess {
+                    _isActionBusy.value = false
+                    _events.tryEmit("Yangi chek yuklandi, admin koʻrib chiqmoqda")
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    _isActionBusy.value = false
+                    _events.tryEmit(err.localizedMessage ?: "Chekni yuklashda xatolik")
+                }
         }
     }
 
@@ -328,9 +415,9 @@ class IqroViewModel(
     fun saveUserProfile(
         fullName: String,
         phone: String,
-        defaultCity: String,
-        defaultAddress: String,
-        telegramHandle: String
+        region: String,
+        district: String,
+        address: String
     ) {
         viewModelScope.launch {
             _isActionBusy.value = true
@@ -338,9 +425,9 @@ class IqroViewModel(
                 userId = currentUserId,
                 fullName = fullName,
                 phone = phone,
-                defaultCity = defaultCity,
-                defaultAddress = defaultAddress,
-                telegramHandle = telegramHandle
+                region = region,
+                district = district,
+                address = address
             ).onSuccess {
                 _isActionBusy.value = false
                 _events.tryEmit("Profil maʻlumotlari saqlandi")
@@ -377,9 +464,58 @@ class IqroViewModel(
         }
     }
 
+    fun analyzeBookCoverWithAi(bitmap: Bitmap) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            _aiExtractionState.value = UiState.Loading
+            aiAnalyzer.extractBookInfo(bitmap)
+                .onSuccess { info ->
+                    _aiExtractionState.value = UiState.Success(info)
+                    if (info.title.isBlank()) {
+                        _events.tryEmit("Muqovadan matn topilmadi, iltimos qoʻlda kiriting")
+                    } else {
+                        _events.tryEmit("AI muqovadan maʻlumotlarni oʻqidi")
+                    }
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "AI tahlilida xatolik"
+                    _aiExtractionState.value = UiState.Error(msg)
+                    _events.tryEmit(msg)
+                }
+        }
+    }
+
+    fun clearAiExtraction() {
+        _aiExtractionState.value = null
+    }
+
+    fun uploadCoverForExistingBook(book: Book, imageBytes: ByteArray) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.uploadBookCover(book.id, imageBytes)
+                .onSuccess { url ->
+                    repository.updateBookCoverUrl(book.id, url)
+                        .onSuccess {
+                            _isActionBusy.value = false
+                            _events.tryEmit("«${book.title}» muqovasi yuklandi")
+                        }
+                        .onFailure { err ->
+                            _isActionBusy.value = false
+                            _events.tryEmit(err.localizedMessage ?: "Rasm havolasini saqlashda xatolik")
+                        }
+                }
+                .onFailure { err ->
+                    _isActionBusy.value = false
+                    _events.tryEmit(err.localizedMessage ?: "Rasmni yuklashda xatolik")
+                }
+        }
+    }
+
     fun addBookToCatalog(
         title: String,
         author: String,
+        publisher: String,
         category: BookCategory,
         description: String,
         priceUzs: Long,
@@ -390,6 +526,7 @@ class IqroViewModel(
         stockCount: Long,
         coverPalette: CoverPalette,
         featured: Boolean,
+        imageBytes: ByteArray?,
         onDone: () -> Unit
     ) {
         if (!isAdmin) return
@@ -398,6 +535,7 @@ class IqroViewModel(
             repository.addBookToCatalog(
                 title = title,
                 author = author,
+                publisher = publisher,
                 category = category,
                 description = description,
                 priceUzs = priceUzs,
@@ -407,7 +545,8 @@ class IqroViewModel(
                 isbn = isbn,
                 stockCount = stockCount,
                 coverPalette = coverPalette,
-                featured = featured
+                featured = featured,
+                imageBytes = imageBytes
             ).onSuccess {
                 _isActionBusy.value = false
                 _events.tryEmit("Yangi kitob bazaga qoʻshildi")
@@ -419,11 +558,11 @@ class IqroViewModel(
         }
     }
 
-    fun updateBookInCatalog(book: Book, onDone: () -> Unit) {
+    fun updateBookInCatalog(book: Book, newImageBytes: ByteArray?, onDone: () -> Unit) {
         if (!isAdmin) return
         viewModelScope.launch {
             _isActionBusy.value = true
-            repository.updateBook(book)
+            repository.updateBook(book, newImageBytes)
                 .onSuccess {
                     _isActionBusy.value = false
                     _events.tryEmit("«${book.title}» yangilandi")
@@ -464,6 +603,40 @@ class IqroViewModel(
                 .onFailure {
                     _isActionBusy.value = false
                     _events.tryEmit(it.localizedMessage ?: "Oʻchirishda xatolik")
+                }
+        }
+    }
+
+    fun confirmPaymentAndDecrementStock(order: BookOrder, onDone: () -> Unit) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.confirmPaymentAndDecrementStock(order)
+                .onSuccess {
+                    _isActionBusy.value = false
+                    _events.tryEmit("${order.orderCode} toʻlovi tasdiqlandi va zaxira yangilandi")
+                    onDone()
+                }
+                .onFailure { err ->
+                    _isActionBusy.value = false
+                    _events.tryEmit(err.localizedMessage ?: "Tasdiqlashda xatolik")
+                }
+        }
+    }
+
+    fun rejectOrderReceipt(order: BookOrder, reason: String, onDone: () -> Unit) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.rejectOrderReceipt(order, reason)
+                .onSuccess {
+                    _isActionBusy.value = false
+                    _events.tryEmit("${order.orderCode} cheki rad etildi")
+                    onDone()
+                }
+                .onFailure { err ->
+                    _isActionBusy.value = false
+                    _events.tryEmit(err.localizedMessage ?: "Rad etishda xatolik")
                 }
         }
     }
@@ -514,6 +687,22 @@ class IqroViewModel(
                 .onFailure {
                     _isActionBusy.value = false
                     _events.tryEmit(it.localizedMessage ?: "Sozlamalarni saqlashda xatolik")
+                }
+        }
+    }
+
+    fun savePaymentSettings(cardNumber: String, cardHolder: String) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.savePaymentSettings(cardNumber, cardHolder)
+                .onSuccess {
+                    _isActionBusy.value = false
+                    _events.tryEmit("Toʻlov karta sozlamalari saqlandi")
+                }
+                .onFailure {
+                    _isActionBusy.value = false
+                    _events.tryEmit(it.localizedMessage ?: "Karta sozlamalarini saqlashda xatolik")
                 }
         }
     }

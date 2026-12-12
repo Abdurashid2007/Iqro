@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,24 +26,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeliveryDining
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -53,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,23 +73,35 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.ai.BookImageUtils
 import com.example.data.BookOrder
+import com.example.data.DeliveryType
 import com.example.data.OrderStatus
 import com.example.data.UiState
 import com.example.data.formatUzs
+import com.example.ui.theme.IqroGraphiteBlack
+import com.example.ui.theme.IqroOrangePrimary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 private enum class OrderFilter(val label: String) {
-    ALL("Barchasi"),
     ACTIVE("Faol buyurtmalar"),
-    COMPLETED("Yakunlangan")
+    COMPLETED("Yakunlangan"),
+    ALL("Barchasi")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,9 +110,12 @@ fun OrdersScreen(
     ordersState: UiState<List<BookOrder>>,
     isActionBusy: Boolean,
     onCancelOrder: (BookOrder) -> Unit,
+    onReuploadReceipt: (BookOrder, ByteArray) -> Unit,
+    onReorder: (BookOrder) -> Unit,
+    onShowMessage: (String) -> Unit,
     onBrowseCatalog: () -> Unit
 ) {
-    var selectedFilter by remember { mutableStateOf(OrderFilter.ALL) }
+    var selectedFilter by remember { mutableStateOf(OrderFilter.ACTIVE) }
     var trackingQuery by remember { mutableStateOf("") }
     var selectedOrderId by remember { mutableStateOf<String?>(null) }
 
@@ -119,14 +147,15 @@ fun OrdersScreen(
                     val status = order.statusEnum()
                     val matchesFilter = when (selectedFilter) {
                         OrderFilter.ALL -> true
-                        OrderFilter.ACTIVE -> status != OrderStatus.DELIVERED && status != OrderStatus.CANCELLED
-                        OrderFilter.COMPLETED -> status == OrderStatus.DELIVERED || status == OrderStatus.CANCELLED
+                        OrderFilter.ACTIVE -> !status.isTerminal()
+                        OrderFilter.COMPLETED -> status.isTerminal()
                     }
+                    val track = order.effectiveTrackingCode().lowercase()
                     val matchesQuery = q.isEmpty() ||
                         order.orderCode.lowercase().contains(q) ||
-                        order.trekCode.lowercase().contains(q) ||
+                        track.contains(q) ||
                         order.recipientName.lowercase().contains(q) ||
-                        order.city.lowercase().contains(q)
+                        order.effectiveLocationLabel().lowercase().contains(q)
                     matchesFilter && matchesQuery
                 }
             }
@@ -139,7 +168,7 @@ fun OrdersScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Delivery Tracking Hero Banner
+                // Delivery Tracking Hero Banner (Brand Graphite + Burnt Orange)
                 item {
                     Box(
                         modifier = Modifier
@@ -159,8 +188,8 @@ fun OrdersScreen(
                                 .background(
                                     Brush.horizontalGradient(
                                         colors = listOf(
-                                            Color(0xFF141413).copy(alpha = 0.88f),
-                                            Color(0xFFE05308).copy(alpha = 0.42f)
+                                            IqroGraphiteBlack.copy(alpha = 0.88f),
+                                            IqroOrangePrimary.copy(alpha = 0.45f)
                                         )
                                     )
                                 )
@@ -172,24 +201,24 @@ fun OrdersScreen(
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
                             Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                color = IqroOrangePrimary,
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
                                     text = "JONLI KUZATUV",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    color = Color.White,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
                             Column {
                                 Text(
-                                    text = "Buyurtmalar holati",
+                                    text = "Buyurtmalarim",
                                     style = MaterialTheme.typography.headlineSmall,
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "Har bir buyurtma bosqichini real vaqtda kuzating",
+                                    text = "Toʻlov tekshiruvi, pochta trek-kodi va har bir bosqich real vaqtda",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.88f)
                                 )
@@ -204,7 +233,7 @@ fun OrdersScreen(
                         OutlinedTextField(
                             value = trackingQuery,
                             onValueChange = { trackingQuery = it },
-                            placeholder = { Text("Buyurtma kodi (masalan, IQR-...) boʻyicha qidirish") },
+                            placeholder = { Text("Buyurtma kodi (IQR-...) yoki trek-kod qidirish") },
                             leadingIcon = {
                                 Icon(Icons.Filled.Search, contentDescription = "Buyurtma qidirish")
                             },
@@ -258,7 +287,7 @@ fun OrdersScreen(
                                     text = if (allOrders.isEmpty()) {
                                         "Hali buyurtmalar mavjud emas"
                                     } else {
-                                        "Mos buyurtma topilmadi"
+                                        "Ushbu boʻlimda buyurtma topilmadi"
                                     },
                                     style = MaterialTheme.typography.titleMedium
                                 )
@@ -296,6 +325,12 @@ fun OrdersScreen(
                         order = order,
                         isBusy = isActionBusy,
                         onCancelOrder = { onCancelOrder(order) },
+                        onReuploadReceipt = { bytes -> onReuploadReceipt(order, bytes) },
+                        onReorder = {
+                            onReorder(order)
+                            selectedOrderId = null
+                        },
+                        onShowMessage = onShowMessage,
                         onClose = { selectedOrderId = null }
                     )
                 }
@@ -319,12 +354,12 @@ private fun OrderSummaryCard(
         }
     }
     val progress = when (status) {
-        OrderStatus.PENDING -> 0.2f
-        OrderStatus.CONFIRMED -> 0.4f
+        OrderStatus.PENDING, OrderStatus.PAYMENT_REVIEW -> 0.2f
+        OrderStatus.CONFIRMED -> 0.42f
         OrderStatus.PREPARING -> 0.65f
         OrderStatus.ON_THE_WAY -> 0.85f
         OrderStatus.DELIVERED -> 1.0f
-        OrderStatus.CANCELLED -> 0f
+        OrderStatus.REJECTED, OrderStatus.CANCELLED -> 0f
     }
 
     Card(
@@ -347,18 +382,21 @@ private fun OrderSummaryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Buyurtma ${order.orderCode}",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "$dateLabel • ${order.city}",
+                        text = "$dateLabel • ${order.effectiveLocationLabel()}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 OrderStatusBadge(status = status)
             }
 
@@ -370,7 +408,20 @@ private fun OrderSummaryCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            if (status != OrderStatus.CANCELLED) {
+            if (status == OrderStatus.REJECTED && order.rejectReason.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Chek rad etildi: ${order.rejectReason} (qayta yuklash uchun bosing)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            } else if (!status.isTerminal()) {
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier
@@ -382,15 +433,16 @@ private fun OrderSummaryCard(
                 )
             }
 
-            if (order.trekCode.isNotBlank()) {
+            val trackCode = order.effectiveTrackingCode()
+            if (trackCode.isNotBlank()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
-                        text = "Trek kodi: ${order.trekCode}",
+                        text = "Trek kodi: $trackCode",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
@@ -425,9 +477,9 @@ private fun OrderSummaryCard(
 @Composable
 private fun OrderStatusBadge(status: OrderStatus) {
     val (bg, fg) = when (status) {
-        OrderStatus.DELIVERED -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        OrderStatus.CANCELLED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        OrderStatus.ON_THE_WAY -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        OrderStatus.DELIVERED -> MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.onPrimary
+        OrderStatus.CANCELLED, OrderStatus.REJECTED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        OrderStatus.ON_THE_WAY, OrderStatus.CONFIRMED -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) to MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(color = bg, shape = RoundedCornerShape(10.dp)) {
@@ -436,6 +488,8 @@ private fun OrderStatusBadge(status: OrderStatus) {
             style = MaterialTheme.typography.labelMedium,
             color = fg,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
     }
@@ -446,10 +500,40 @@ private fun OrderTrackingSheet(
     order: BookOrder,
     isBusy: Boolean,
     onCancelOrder: () -> Unit,
+    onReuploadReceipt: (ByteArray) -> Unit,
+    onReorder: () -> Unit,
+    onShowMessage: (String) -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val deliveryUrl = stringResource(R.string.telegram_delivery_url)
     val currentStatus = order.statusEnum()
-    val canCancel = currentStatus == OrderStatus.PENDING || currentStatus == OrderStatus.CONFIRMED
+    val canCancel = currentStatus in listOf(
+        OrderStatus.PENDING,
+        OrderStatus.PAYMENT_REVIEW,
+        OrderStatus.REJECTED,
+        OrderStatus.CONFIRMED
+    )
+    val trackCode = order.effectiveTrackingCode()
+
+    val reuploadPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    BookImageUtils.compressJpegBytes(context, uri, maxDim = 1400, quality = 85)
+                }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    onReuploadReceipt(bytes)
+                } else {
+                    onShowMessage("Chek rasmini oʻqib boʻlmadi")
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -464,7 +548,7 @@ private fun OrderTrackingSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Buyurtma ${order.orderCode}",
                     style = MaterialTheme.typography.headlineSmall
@@ -475,10 +559,66 @@ private fun OrderTrackingSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Spacer(Modifier.width(8.dp))
             OrderStatusBadge(currentStatus)
         }
 
-        // Delivery Stepper Timeline
+        // Rejected Receipt Alert + Direct Re-upload Without Re-entering Address
+        if (currentStatus == OrderStatus.REJECTED) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = "Toʻlov cheki rad etildi",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                    Text(
+                        text = "Sabab: ${order.rejectReason.ifBlank { "Toʻlov cheki tasdiqlanmadi" }}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Button(
+                        onClick = {
+                            reuploadPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("reupload_receipt_button")
+                    ) {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Chekni qayta yuklash")
+                    }
+                }
+            }
+        }
+
+        // Stepper Timeline
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -491,7 +631,7 @@ private fun OrderTrackingSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Yetkazib berish bosqichlari",
+                    text = "Buyurtma bosqichlari",
                     style = MaterialTheme.typography.titleSmall
                 )
                 if (currentStatus == OrderStatus.CANCELLED) {
@@ -511,16 +651,29 @@ private fun OrderTrackingSheet(
                         )
                     }
                 } else {
-                    OrderStatus.activeSteps.forEachIndexed { idx, step ->
+                    val steps = remember(order.deliveryType) {
+                        if (order.deliveryEnum() == DeliveryType.PICKUP) {
+                            listOf(
+                                OrderStatus.PENDING,
+                                OrderStatus.CONFIRMED,
+                                OrderStatus.PREPARING,
+                                OrderStatus.DELIVERED
+                            )
+                        } else {
+                            OrderStatus.activeSteps
+                        }
+                    }
+                    steps.forEachIndexed { idx, step ->
                         val reached = currentStatus.stepIndex >= step.stepIndex
-                        val isCurrent = currentStatus == step
+                        val isCurrent = currentStatus == step ||
+                            (step == OrderStatus.PAYMENT_REVIEW && currentStatus == OrderStatus.PENDING)
                         val stepIcon = when (step) {
-                            OrderStatus.PENDING -> Icons.Filled.Schedule
+                            OrderStatus.PENDING, OrderStatus.PAYMENT_REVIEW -> Icons.Filled.Schedule
                             OrderStatus.CONFIRMED -> Icons.Filled.CheckCircle
                             OrderStatus.PREPARING -> Icons.Filled.Inventory2
                             OrderStatus.ON_THE_WAY -> Icons.Filled.DeliveryDining
                             OrderStatus.DELIVERED -> Icons.Filled.Storefront
-                            OrderStatus.CANCELLED -> Icons.Filled.Cancel
+                            else -> Icons.Filled.Cancel
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -565,7 +718,7 @@ private fun OrderTrackingSheet(
                                 )
                             }
                         }
-                        if (idx < OrderStatus.activeSteps.lastIndex) {
+                        if (idx < steps.lastIndex) {
                             Box(
                                 modifier = Modifier
                                     .padding(start = 16.dp)
@@ -585,53 +738,108 @@ private fun OrderTrackingSheet(
             }
         }
 
-        // Courier / Postal Tracking Details when assigned
-        if (order.courierName.isNotBlank() || order.trekCode.isNotBlank() || order.postalFeeUzs > 0L) {
+        // Copyable Trek-Code Block & Delivery Contact
+        if (trackCode.isNotBlank() || order.courierName.isNotBlank() || order.postalFeeUzs > 0L) {
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (trackCode.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LocalShipping,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Pochta trek-kodi",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = trackCode,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(trackCode))
+                                    onShowMessage("Trek-kod nusxalandi")
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Filled.ContentCopy,
+                                    contentDescription = "Trek-kodni nusxalash",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                    if (order.postalFeeUzs > 0L) {
+                        Text(
+                            text = "Pochta / shafyor xizmati: ${formatUzs(order.postalFeeUzs)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (order.courierName.isNotBlank()) {
+                        Text(
+                            text = "Masʻul: ${order.courierName}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (order.courierPhone.isNotBlank()) {
+                        Text(
+                            text = "Telefon: ${order.courierPhone}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Uploaded Receipt Preview
+        if (order.receiptUrl.isNotBlank()) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
                 ),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.LocalShipping,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    AsyncImage(
+                        model = order.receiptUrl,
+                        contentDescription = "Yuklangan toʻlov cheki",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(10.dp))
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (order.trekCode.isNotBlank()) {
-                            Text(
-                                text = "Pochta trek kodi: ${order.trekCode}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        if (order.postalFeeUzs > 0L) {
-                            Text(
-                                text = "Pochta / shafyor xizmati: ${formatUzs(order.postalFeeUzs)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                        if (order.courierName.isNotBlank()) {
-                            Text(
-                                text = "Masʻul: ${order.courierName}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        if (order.courierPhone.isNotBlank()) {
-                            Text(
-                                text = "Telefon: ${order.courierPhone}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    Column {
+                        Text("Yuklangan toʻlov cheki", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Toʻlov usuli: ${order.paymentEnum().label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -655,17 +863,10 @@ private fun OrderTrackingSheet(
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    text = "${order.city}, ${order.address}",
+                    text = "${order.effectiveLocationLabel()}, ${order.address}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (order.telegramHandle.isNotBlank()) {
-                    Text(
-                        text = "Telegram: ${order.telegramHandle}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 Text("Kitoblar tarkibi", style = MaterialTheme.typography.titleSmall)
@@ -699,6 +900,45 @@ private fun OrderTrackingSheet(
                         fontWeight = FontWeight.Bold
                     )
                 }
+            }
+        }
+
+        // @iqro_delivery contact + Reorder actions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FilledTonalButton(
+                onClick = {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deliveryUrl))
+                        context.startActivity(intent)
+                    } catch (_: Exception) {
+                        onShowMessage("Telegram ilovasi topilmadi")
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("contact_delivery_button")
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("@iqro_delivery", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(
+                onClick = onReorder,
+                enabled = !isBusy,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("reorder_button")
+            ) {
+                Icon(Icons.Filled.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Qayta buyurtma", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 

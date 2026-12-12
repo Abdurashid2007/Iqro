@@ -57,7 +57,7 @@ enum class BookCategory(val key: String, val label: String) {
 
 enum class CoverPalette(val key: String, val label: String) {
     ORANGE("orange", "Iqro olovrang"),
-    EVERGREEN("evergreen", "Qaragʻay yashil"),
+    EVERGREEN("evergreen", "Qaragʻay"),
     EMERALD("emerald", "Zumrad"),
     SAFFRON("saffron", "Zaʻfaron"),
     TERRACOTTA("terracotta", "Sopol"),
@@ -78,6 +78,13 @@ enum class DeliveryType(
     val feeUzs: Long,
     val etaLabel: String
 ) {
+    PICKUP(
+        "pickup",
+        "Doʻkondan olib ketish",
+        "Quva tumani, Diydor toʻyxonasi yonida",
+        0L,
+        "Bugun olib ketish"
+    ),
     SHAFYOR(
         "shafyor",
         "Quva tumani (shafyor)",
@@ -107,29 +114,48 @@ enum class DeliveryType(
         "3–6 ish kuni"
     );
 
+    fun rightBadgeLabel(): String = if (this == PICKUP) "Bepul" else "Alohida"
+
     companion object {
         fun fromKey(raw: String): DeliveryType =
             entries.firstOrNull { it.key == raw } ?: SHAFYOR
+
+        fun availableForLocation(region: String, district: String): List<DeliveryType> {
+            return if (UzbekistanRegions.isQuvaDistrict(region, district)) {
+                listOf(PICKUP, SHAFYOR)
+            } else {
+                listOf(BTS, EMU, UZPOST)
+            }
+        }
     }
 }
 
 enum class PaymentMethod(val key: String, val label: String) {
-    CASH("cash", "Naqd pul (yetkazganda)"),
-    CARD_ON_DELIVERY("card_on_delivery", "Karta orqali oʻtkazma"),
-    PAYME_COURIER("payme_courier", "Payme / Click");
+    CASH("cash", "Naqd pul (doʻkondan olib ketishda)"),
+    CARD_TRANSFER("card_transfer", "Karta orqali oʻtkazma (100% oldindan)");
 
     companion object {
-        fun fromKey(raw: String): PaymentMethod =
-            entries.firstOrNull { it.key == raw } ?: CASH
+        fun fromKey(raw: String): PaymentMethod = when (raw.trim().lowercase()) {
+            "cash" -> CASH
+            "card_transfer", "card_on_delivery" -> CARD_TRANSFER
+            else -> CARD_TRANSFER
+        }
     }
 }
 
-enum class OrderStatus(val key: String, val label: String, val description: String, val stepIndex: Int) {
-    PENDING("pending", "Qabul qilindi", "Buyurtmangiz tizimga tushdi", 0),
-    CONFIRMED("confirmed", "Tasdiqlandi", "Doʻkon administratori buyurtmani tasdiqladi", 1),
+enum class OrderStatus(
+    val key: String,
+    val label: String,
+    val description: String,
+    val stepIndex: Int
+) {
+    PENDING("pending", "Qabul qilindi", "Buyurtmangiz doʻkonga tushdi", 0),
+    PAYMENT_REVIEW("payment_review", "Toʻlov tekshirilmoqda", "Yuklangan toʻlov cheki tekshirilmoqda", 0),
+    CONFIRMED("confirmed", "Tasdiqlandi", "Toʻlov va buyurtma tasdiqlandi", 1),
     PREPARING("preparing", "Tayyorlanmoqda", "Kitoblar tekshirilib qadoqlanmoqda", 2),
     ON_THE_WAY("on_the_way", "Yoʻlda", "Pochta yoki shafyor orqali yoʻlga chiqarildi", 3),
     DELIVERED("delivered", "Yetkazib berildi", "Buyurtma muvaffaqiyatli topshirildi", 4),
+    REJECTED("rejected", "Chek rad etildi", "Toʻlov cheki rad etildi — qayta yuklang", -1),
     CANCELLED("cancelled", "Bekor qilindi", "Buyurtma bekor qilingan", -1);
 
     companion object {
@@ -137,15 +163,17 @@ enum class OrderStatus(val key: String, val label: String, val description: Stri
             entries.firstOrNull { it.key == raw } ?: PENDING
 
         val activeSteps: List<OrderStatus>
-            get() = listOf(PENDING, CONFIRMED, PREPARING, ON_THE_WAY, DELIVERED)
+            get() = listOf(PAYMENT_REVIEW, CONFIRMED, PREPARING, ON_THE_WAY, DELIVERED)
     }
 
+    fun isTerminal(): Boolean = this == DELIVERED || this == CANCELLED
+
     fun nextStep(): OrderStatus? = when (this) {
-        PENDING -> CONFIRMED
+        PENDING, PAYMENT_REVIEW -> CONFIRMED
         CONFIRMED -> PREPARING
         PREPARING -> ON_THE_WAY
         ON_THE_WAY -> DELIVERED
-        DELIVERED, CANCELLED -> null
+        REJECTED, DELIVERED, CANCELLED -> null
     }
 }
 
@@ -155,6 +183,7 @@ data class Book(
     @DocumentId val id: String = "",
     val title: String = "",
     val author: String = "",
+    val publisher: String = "",
     val category: String = BookCategory.BOSHQA.key,
     val description: String = "",
     val priceUzs: Long = 0L,
@@ -163,6 +192,8 @@ data class Book(
     val language: String = "Oʻzbekcha",
     val isbn: String = "",
     val stockCount: Long = 10L,
+    val inStock: Boolean = true,
+    val imageUrl: String = "",
     val rating: Double = 4.9,
     val coverPalette: String = CoverPalette.ORANGE.key,
     val active: Boolean = true,
@@ -171,9 +202,13 @@ data class Book(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val isAvailable: Boolean
+        get() = inStock && stockCount > 0L
+
     fun categoryEnum(): BookCategory = BookCategory.fromKey(category)
     fun paletteEnum(): CoverPalette = CoverPalette.fromKey(coverPalette)
     fun displayAuthor(): String = author.ifBlank { "Muallif koʻrsatilmagan" }
+    fun displayBadgeLabel(): String = publisher.trim().ifBlank { categoryEnum().label }
 }
 
 @Keep
@@ -181,9 +216,9 @@ data class Book(
 data class StoreConfig(
     @DocumentId val id: String = "store",
     val storeName: String = "Iqro kitoblar doʻkoni",
-    val botUsername: String = "iqrokitoblar_bot",
+    val botUsername: String = "iqroquvakitoblarbot",
     val phone: String = "+998 90 000 00 00",
-    val pickupAddress: String = "Fargʻona viloyati, Quva tumani",
+    val pickupAddress: String = "Quva tumani, Diydor toʻyxonasi yonida",
     val announcement: String = "",
     val cardInfo: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -194,8 +229,11 @@ data class StoreConfig(
             .removePrefix("http://t.me/")
             .removePrefix("@")
             .trimEnd('/')
-        return if (clean.isBlank()) "https://t.me/iqrokitoblar_bot" else "https://t.me/$clean"
+        return if (clean.isBlank()) "https://t.me/iqroquvakitoblarbot" else "https://t.me/$clean"
     }
+
+    fun botCheckoutDeepLink(checkoutId: String): String =
+        "${botUrl()}?start=chk_$checkoutId"
 
     fun botHandleLabel(): String {
         val clean = botUsername.trim()
@@ -203,8 +241,19 @@ data class StoreConfig(
             .removePrefix("http://t.me/")
             .removePrefix("@")
             .trimEnd('/')
-        return if (clean.isBlank()) "@iqrokitoblar_bot" else "@$clean"
+        return if (clean.isBlank()) "@iqroquvakitoblarbot" else "@$clean"
     }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PaymentSettings(
+    @DocumentId val id: String = "payment",
+    val cardNumber: String = "",
+    val cardHolder: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isConfigured(): Boolean = cardNumber.filter { it.isDigit() }.length >= 16 && cardHolder.isNotBlank()
 }
 
 @Keep
@@ -214,12 +263,27 @@ data class UserProfile(
     val userId: String = "",
     val fullName: String = "",
     val phone: String = "",
-    val defaultCity: String = "Quva / Fargʻona",
+    val region: String = "Fargʻona viloyati",
+    val district: String = "Quva tumani",
+    val address: String = "",
+    val defaultCity: String = "Fargʻona viloyati, Quva tumani",
     val defaultAddress: String = "",
     val telegramHandle: String = "",
+    val telegramId: Long? = null,
+    val role: String = "customer",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun effectiveRegion(): String = region.ifBlank {
+        if (defaultCity.contains("Toshkent", ignoreCase = true)) "Toshkent shahri" else "Fargʻona viloyati"
+    }
+
+    fun effectiveDistrict(): String = district.ifBlank {
+        if (defaultCity.contains("Quva", ignoreCase = true)) "Quva tumani" else ""
+    }
+
+    fun effectiveAddress(): String = address.ifBlank { defaultAddress }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -231,6 +295,7 @@ data class CartItem(
     val priceUzs: Long = 0L,
     val quantity: Long = 1L,
     val coverPalette: String = CoverPalette.ORANGE.key,
+    val imageUrl: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -297,18 +362,26 @@ data class BookOrder(
     val orderCode: String = "",
     val recipientName: String = "",
     val phone: String = "",
+    val userPhone: String = "",
+    val telegramId: Long? = null,
     val deliveryType: String = DeliveryType.SHAFYOR.key,
+    val region: String = "Fargʻona viloyati",
+    val district: String = "Quva tumani",
     val city: String = "Fargʻona",
     val address: String = "",
     val telegramHandle: String = "",
-    val paymentMethod: String = PaymentMethod.CASH.key,
-    val status: String = OrderStatus.PENDING.key,
+    val paymentMethod: String = PaymentMethod.CARD_TRANSFER.key,
+    val receiptUrl: String = "",
+    val status: String = OrderStatus.PAYMENT_REVIEW.key,
+    val rejectReason: String = "",
     val courierName: String = "",
     val courierPhone: String = "",
     val trekCode: String = "",
+    val trackingCode: String = "",
     val postalFeeUzs: Long = 0L,
     val estimatedDelivery: String = "",
     val notes: String = "",
+    val source: String = "app",
     val items: List<String> = emptyList(),
     val statusHistory: List<String> = emptyList(),
     val itemCount: Long = 0L,
@@ -323,6 +396,12 @@ data class BookOrder(
     fun paymentEnum(): PaymentMethod = PaymentMethod.fromKey(paymentMethod)
     fun decodedItems(): List<OrderLineItem> = items.map { OrderLineItem.decode(it) }
     fun decodedHistory(): List<StatusHistoryEntry> = statusHistory.map { StatusHistoryEntry.decode(it) }
+    fun effectiveTrackingCode(): String = trackingCode.ifBlank { trekCode }
+    fun effectiveLocationLabel(): String = when {
+        region.isNotBlank() && district.isNotBlank() -> "$region, $district"
+        city.isNotBlank() -> city
+        else -> region
+    }
 }
 
 fun formatUzs(amount: Long): String {
@@ -330,3 +409,16 @@ fun formatUzs(amount: Long): String {
     val formatted = nf.format(amount).replace(',', ' ')
     return "$formatted soʻm"
 }
+
+fun normalizeUzPhone(raw: String): String {
+    val digits = raw.filter { it.isDigit() }
+    return when {
+        digits.length == 9 -> "+998$digits"
+        digits.length == 12 && digits.startsWith("998") -> "+$digits"
+        raw.trim().startsWith("+998") && digits.length == 12 -> "+$digits"
+        else -> raw.trim()
+    }
+}
+
+fun isValidUzPhoneId(normalized: String): Boolean =
+    Regex("^\\+998[0-9]{9}$").matches(normalized)

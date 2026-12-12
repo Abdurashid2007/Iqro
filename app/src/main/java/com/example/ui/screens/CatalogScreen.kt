@@ -63,7 +63,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -131,7 +130,7 @@ fun CatalogScreen(
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                         MaterialTheme.colorScheme.surfaceContainerLowest
                                     )
                                 )
@@ -171,7 +170,7 @@ fun CatalogScreen(
                             )
                             Text(
                                 text = storeConfig.announcement.ifBlank {
-                                    "Quva shafyori va BTS / EMU / UzPost orqali butun Oʻzbekiston boʻylab yetkazib beramiz."
+                                    "Quva doʻkonidan olib ketish, shafyor va BTS / EMU / UzPost orqali butun Oʻzbekiston boʻylab."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -283,7 +282,7 @@ fun CatalogScreen(
                 }
             }
 
-            // 3. Category Filter Chips (8 bot categories)
+            // 3. Category Filter Chips
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
@@ -324,7 +323,7 @@ fun CatalogScreen(
                             Text(
                                 text = "Eng ommabop",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.secondary
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                         LazyRow(
@@ -484,7 +483,7 @@ private fun FeaturedBookCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         modifier = Modifier
-            .width(248.dp)
+            .width(256.dp)
             .testTag("featured_book_${book.id}")
     ) {
         Row(
@@ -497,6 +496,9 @@ private fun FeaturedBookCard(
                 author = book.displayAuthor(),
                 palette = book.paletteEnum(),
                 compact = true,
+                imageUrl = book.imageUrl,
+                publisher = book.publisher,
+                categoryLabel = book.categoryEnum().label,
                 modifier = Modifier
                     .width(74.dp)
                     .height(106.dp)
@@ -506,9 +508,9 @@ private fun FeaturedBookCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = book.categoryEnum().label,
+                    text = book.displayBadgeLabel(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -538,15 +540,16 @@ private fun FeaturedBookCard(
                     )
                     Surface(
                         onClick = onAddToCart,
+                        enabled = book.isAvailable,
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                         modifier = Modifier.size(36.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.AddShoppingCart,
                                 contentDescription = stringResource(R.string.add_to_cart),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -585,12 +588,15 @@ private fun CatalogBookCard(
                     title = book.title,
                     author = book.displayAuthor(),
                     palette = book.paletteEnum(),
+                    imageUrl = book.imageUrl,
+                    publisher = book.publisher,
+                    categoryLabel = book.categoryEnum().label,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(0.72f)
                 )
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -657,13 +663,13 @@ private fun CatalogBookCard(
 
                 IconButton(
                     onClick = onAddToCart,
-                    enabled = book.stockCount > 0L,
+                    enabled = book.isAvailable,
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("add_to_cart_${book.id}")
                 ) {
                     Surface(
-                        color = if (book.stockCount > 0L) {
+                        color = if (book.isAvailable) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant
@@ -710,6 +716,9 @@ private fun BookDetailSheet(
                 title = book.title,
                 author = book.displayAuthor(),
                 palette = book.paletteEnum(),
+                imageUrl = book.imageUrl,
+                publisher = book.publisher,
+                categoryLabel = book.categoryEnum().label,
                 modifier = Modifier
                     .width(108.dp)
                     .height(152.dp)
@@ -719,13 +728,13 @@ private fun BookDetailSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
                         text = book.categoryEnum().label,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -738,6 +747,13 @@ private fun BookDetailSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (book.publisher.isNotBlank()) {
+                    Text(
+                        text = "Nashriyot: ${book.publisher}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
                     text = formatUzs(book.priceUzs),
                     style = MaterialTheme.typography.titleLarge,
@@ -764,7 +780,7 @@ private fun BookDetailSheet(
                 }
                 BookSpecItem("Boʻlim", book.categoryEnum().label)
                 BookSpecItem("Til", book.language)
-                BookSpecItem("Holat", if (book.stockCount > 0) "Sotuvda bor" else "Tugagan")
+                BookSpecItem("Holat", if (book.isAvailable) "Sotuvda bor" else "Tugagan")
             }
         }
 
@@ -821,7 +837,7 @@ private fun BookDetailSheet(
 
             Button(
                 onClick = { onAddToCart(quantity) },
-                enabled = book.stockCount > 0L,
+                enabled = book.isAvailable,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .height(50.dp)

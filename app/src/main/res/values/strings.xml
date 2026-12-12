@@ -7,7 +7,7 @@
     <string name="auth_telegram_note">Iqro Telegram boti bilan bogʻlangan tezkor yetkazib berish xizmati</string>
     <string name="nav_catalog">Katalog</string>
     <string name="nav_cart">Savat</string>
-    <string name="nav_orders">Buyurtmalar</string>
+    <string name="nav_orders">Buyurtmalarim</string>
     <string name="nav_admin">Admin</string>
     <string name="nav_profile">Profil</string>
     <string name="search_placeholder">Kitob, muallif yoki boʻlim qidiring…</string>
@@ -15,5 +15,6 @@
     <string name="checkout_title">Buyurtmani rasmiylashtirish</string>
     <string name="place_order_cta">Buyurtma berish</string>
     <string name="open_telegram_bot">Iqro Telegram botini ochish</string>
-    <string name="telegram_bot_url" translatable="false">https://t.me/iqrokitoblar_bot</string>
+    <string name="telegram_bot_url" translatable="false">https://t.me/iqroquvakitoblarbot</string>
+    <string name="telegram_delivery_url" translatable="false">https://t.me/iqro_delivery</string>
 </resources>

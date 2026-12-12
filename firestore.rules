@@ -16,6 +16,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPhoneDocId(id) {
+      return id is string && id.matches('^\\+998[0-9]{9}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -42,6 +46,7 @@ service cloud.firestore {
     function isValidBook(data) {
       return data.title is string && data.title.size() >= 2 && data.title.size() <= 180 &&
              data.author is string && data.author.size() >= 0 && data.author.size() <= 160 &&
+             (!('publisher' in data) || (data.publisher is string && data.publisher.size() <= 120)) &&
              data.category is string && data.category in ['diniy', 'bolalar', 'badiiy', 'tarixiy', 'oquv', 'psixologiya', 'lugat', 'boshqa'] &&
              data.description is string && data.description.size() >= 0 && data.description.size() <= 1500 &&
              data.priceUzs is int && data.priceUzs >= 1000 && data.priceUzs <= 50000000 &&
@@ -50,6 +55,8 @@ service cloud.firestore {
              data.language is string && data.language.size() >= 1 && data.language.size() <= 40 &&
              data.isbn is string && data.isbn.size() >= 0 && data.isbn.size() <= 40 &&
              data.stockCount is int && data.stockCount >= 0 && data.stockCount <= 10000 &&
+             (!('inStock' in data) || data.inStock is bool) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
              data.rating is number && data.rating >= 0 && data.rating <= 5 &&
              data.coverPalette is string && data.coverPalette in ['orange', 'evergreen', 'emerald', 'saffron', 'terracotta', 'navy', 'plum', 'walnut'] &&
              data.active is bool &&
@@ -69,13 +76,24 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidPaymentSettings(data) {
+      return data.cardNumber is string && data.cardNumber.size() >= 16 && data.cardNumber.size() <= 32 &&
+             data.cardHolder is string && data.cardHolder.size() >= 2 && data.cardHolder.size() <= 80 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60 &&
              (!('phone' in data) || (data.phone is string && data.phone.size() <= 24)) &&
-             (!('defaultCity' in data) || (data.defaultCity is string && data.defaultCity.size() <= 40)) &&
+             (!('region' in data) || (data.region is string && data.region.size() <= 60)) &&
+             (!('district' in data) || (data.district is string && data.district.size() <= 60)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 200)) &&
+             (!('defaultCity' in data) || (data.defaultCity is string && data.defaultCity.size() <= 80)) &&
              (!('defaultAddress' in data) || (data.defaultAddress is string && data.defaultAddress.size() <= 200)) &&
              (!('telegramHandle' in data) || (data.telegramHandle is string && data.telegramHandle.size() <= 40)) &&
+             (!('telegramId' in data) || data.telegramId is int) &&
+             (!('role' in data) || (data.role is string && data.role in ['customer', 'admin'])) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -87,6 +105,7 @@ service cloud.firestore {
              data.priceUzs is int && data.priceUzs >= 1000 && data.priceUzs <= 50000000 &&
              data.quantity is int && data.quantity >= 1 && data.quantity <= 50 &&
              data.coverPalette is string && data.coverPalette in ['orange', 'evergreen', 'emerald', 'saffron', 'terracotta', 'navy', 'plum', 'walnut'] &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -96,20 +115,28 @@ service cloud.firestore {
              data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 24 &&
              data.recipientName is string && data.recipientName.size() >= 2 && data.recipientName.size() <= 60 &&
              data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24 &&
-             data.deliveryType is string && data.deliveryType in ['shafyor', 'bts', 'emu', 'uzpost'] &&
-             data.city is string && data.city.size() >= 2 && data.city.size() <= 40 &&
+             (!('userPhone' in data) || (data.userPhone is string && data.userPhone.size() <= 24)) &&
+             (!('telegramId' in data) || data.telegramId is int) &&
+             data.deliveryType is string && data.deliveryType in ['pickup', 'shafyor', 'bts', 'emu', 'uzpost'] &&
+             (!('region' in data) || (data.region is string && data.region.size() <= 60)) &&
+             (!('district' in data) || (data.district is string && data.district.size() <= 60)) &&
+             data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
              data.address is string && data.address.size() >= 4 && data.address.size() <= 200 &&
              (!('telegramHandle' in data) || (data.telegramHandle is string && data.telegramHandle.size() <= 40)) &&
-             data.paymentMethod is string && data.paymentMethod in ['cash', 'card_on_delivery', 'payme_courier'] &&
-             data.status is string && data.status in ['pending', 'confirmed', 'preparing', 'on_the_way', 'delivered', 'cancelled'] &&
+             data.paymentMethod is string && data.paymentMethod in ['cash', 'card_transfer', 'card_on_delivery'] &&
+             (!('receiptUrl' in data) || (data.receiptUrl is string && data.receiptUrl.size() <= 1000)) &&
+             data.status is string && data.status in ['pending', 'payment_review', 'confirmed', 'preparing', 'on_the_way', 'delivered', 'rejected', 'cancelled'] &&
+             (!('rejectReason' in data) || (data.rejectReason is string && data.rejectReason.size() <= 300)) &&
              (!('courierName' in data) || (data.courierName is string && data.courierName.size() <= 60)) &&
              (!('courierPhone' in data) || (data.courierPhone is string && data.courierPhone.size() <= 24)) &&
              (!('trekCode' in data) || (data.trekCode is string && data.trekCode.size() <= 60)) &&
+             (!('trackingCode' in data) || (data.trackingCode is string && data.trackingCode.size() <= 60)) &&
              (!('postalFeeUzs' in data) || (data.postalFeeUzs is int && data.postalFeeUzs >= 0 && data.postalFeeUzs <= 2000000)) &&
              data.estimatedDelivery is string && data.estimatedDelivery.size() >= 2 && data.estimatedDelivery.size() <= 80 &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             (!('source' in data) || (data.source is string && data.source in ['app', 'bot'])) &&
              data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is string &&
-             data.statusHistory is list && data.statusHistory.size() >= 1 && data.statusHistory.size() <= 16 && data.statusHistory[0] is string &&
+             data.statusHistory is list && data.statusHistory.size() >= 1 && data.statusHistory.size() <= 20 && data.statusHistory[0] is string &&
              data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 200 &&
              data.subtotalUzs is int && data.subtotalUzs >= 1000 && data.subtotalUzs <= 200000000 &&
              data.deliveryFeeUzs is int && data.deliveryFeeUzs >= 0 && data.deliveryFeeUzs <= 500000 &&
@@ -118,11 +145,38 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidOrderCreateRule(data) {
+      return (data.paymentMethod == 'cash' &&
+              data.deliveryType == 'pickup' &&
+              data.status == 'pending') ||
+             (data.paymentMethod == 'card_transfer' &&
+              data.deliveryType in ['shafyor', 'bts', 'emu', 'uzpost'] &&
+              data.status == 'payment_review' &&
+              'receiptUrl' in data &&
+              data.receiptUrl is string &&
+              data.receiptUrl.size() >= 10);
+    }
+
     function isValidOrderStatusStep(fromStatus, toStatus) {
-      return (fromStatus == 'pending' && toStatus in ['confirmed', 'preparing', 'on_the_way', 'cancelled']) ||
-             (fromStatus == 'confirmed' && toStatus in ['preparing', 'on_the_way', 'cancelled']) ||
+      return (fromStatus == 'pending' && toStatus in ['confirmed', 'preparing', 'on_the_way', 'delivered', 'cancelled']) ||
+             (fromStatus == 'payment_review' && toStatus in ['confirmed', 'rejected', 'cancelled']) ||
+             (fromStatus == 'rejected' && toStatus in ['payment_review', 'cancelled']) ||
+             (fromStatus == 'confirmed' && toStatus in ['preparing', 'on_the_way', 'delivered', 'cancelled']) ||
              (fromStatus == 'preparing' && toStatus in ['on_the_way', 'delivered', 'cancelled']) ||
              (fromStatus == 'on_the_way' && toStatus in ['delivered', 'cancelled']);
+    }
+
+    function isValidPendingCheckout(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('userPhone' in data) || (data.userPhone is string && data.userPhone.size() <= 24)) &&
+             (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 60)) &&
+             (!('region' in data) || (data.region is string && data.region.size() <= 60)) &&
+             (!('district' in data) || (data.district is string && data.district.size() <= 60)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 200)) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is string &&
+             data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 200 &&
+             data.totalUzs is int && data.totalUzs >= 1000 && data.totalUzs <= 200000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     // --- 0. Admin Allowlist (/admins/{uid}) ---
@@ -149,6 +203,19 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // --- 1b. Payment Settings (/settings/payment) ---
+    match /settings/{docId} {
+      allow get: if isSignedIn() && (docId == 'payment' || isAdmin());
+      allow list: if isAdmin();
+
+      allow create, update: if isAdmin() &&
+                               docId == 'payment' &&
+                               isValidPaymentSettings(incoming()) &&
+                               incoming().keys().hasAll(['cardNumber', 'cardHolder', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['cardNumber', 'cardHolder', 'updatedAt']);
+      allow delete: if false;
+    }
+
     // --- 2. Shared Bookstore Catalog (/books/{bookId}) ---
     match /books/{bookId} {
       allow get, list: if isSignedIn() && (isAdmin() || resource.data.active == true);
@@ -164,9 +231,9 @@ service cloud.firestore {
                          'createdBy', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'title', 'author', 'category', 'description', 'priceUzs',
-                         'pages', 'publishYear', 'language', 'isbn', 'stockCount',
-                         'rating', 'coverPalette', 'active', 'featured',
+                         'title', 'author', 'publisher', 'category', 'description', 'priceUzs',
+                         'pages', 'publishYear', 'language', 'isbn', 'stockCount', 'inStock',
+                         'imageUrl', 'rating', 'coverPalette', 'active', 'featured',
                          'createdBy', 'createdAt', 'updatedAt'
                        ]);
 
@@ -176,37 +243,44 @@ service cloud.firestore {
                        incoming().createdBy == existing().createdBy &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'title', 'author', 'category', 'description', 'priceUzs',
-                         'pages', 'publishYear', 'language', 'isbn', 'stockCount',
-                         'rating', 'coverPalette', 'active', 'featured', 'updatedAt'
+                         'title', 'author', 'publisher', 'category', 'description', 'priceUzs',
+                         'pages', 'publishYear', 'language', 'isbn', 'stockCount', 'inStock',
+                         'imageUrl', 'rating', 'coverPalette', 'active', 'featured', 'updatedAt'
                        ]);
 
       allow delete: if isAdmin() && isValidId(bookId);
     }
 
-    // --- 3. User Profile & Shopping Cart (/users/{userId}) ---
+    // --- 3. User Profile (UID-keyed & phone-keyed) & Shopping Cart ---
     match /users/{userId} {
-      allow list: if isOwner(userId);
-      allow get, delete: if isValidId(userId) && isOwner(userId);
+      allow list: if isAdmin();
+      allow get: if isAdmin() ||
+                    (isValidId(userId) && isOwner(userId)) ||
+                    (isValidPhoneDocId(userId) && isSignedIn() && (resource == null || resource.data.userId == request.auth.uid));
+      allow delete: if (isValidId(userId) && isOwner(userId)) ||
+                       (isValidPhoneDocId(userId) && isSignedIn() && resource.data.userId == request.auth.uid);
 
-      allow create: if isValidId(userId) &&
-                       isOwner(userId) &&
+      allow create: if ((isValidId(userId) && isOwner(userId)) || (isValidPhoneDocId(userId) && isSignedIn())) &&
                        isValidUserProfile(incoming()) &&
                        incoming().userId == request.auth.uid &&
+                       (!('role' in incoming()) || incoming().role == 'customer' || isAdmin()) &&
                        incoming().keys().hasAll(['userId', 'fullName', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
-                         'userId', 'fullName', 'phone', 'defaultCity',
-                         'defaultAddress', 'telegramHandle', 'createdAt', 'updatedAt'
+                         'userId', 'fullName', 'phone', 'region', 'district', 'address',
+                         'defaultCity', 'defaultAddress', 'telegramHandle', 'telegramId',
+                         'role', 'createdAt', 'updatedAt'
                        ]);
 
-      allow update: if isValidId(userId) &&
-                       isOwner(userId) &&
+      allow update: if ((isValidId(userId) && isOwner(userId)) ||
+                        (isValidPhoneDocId(userId) && isSignedIn() && existing().userId == request.auth.uid)) &&
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
+                       (!('role' in incoming()) || incoming().role == existing().get('role', 'customer') || isAdmin()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'fullName', 'phone', 'defaultCity',
-                         'defaultAddress', 'telegramHandle', 'updatedAt'
+                         'fullName', 'phone', 'region', 'district', 'address',
+                         'defaultCity', 'defaultAddress', 'telegramHandle', 'telegramId',
+                         'role', 'updatedAt'
                        ]);
 
       match /cart/{bookId} {
@@ -223,7 +297,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'bookId', 'title', 'author', 'priceUzs',
-                           'quantity', 'coverPalette', 'createdAt', 'updatedAt'
+                           'quantity', 'coverPalette', 'imageUrl', 'createdAt', 'updatedAt'
                          ]);
 
         allow update: if isValidId(bookId) &&
@@ -232,7 +306,7 @@ service cloud.firestore {
                          incoming().bookId == existing().bookId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'quantity', 'priceUzs', 'title', 'author', 'coverPalette', 'updatedAt'
+                           'quantity', 'priceUzs', 'title', 'author', 'coverPalette', 'imageUrl', 'updatedAt'
                          ]);
       }
     }
@@ -247,7 +321,7 @@ service cloud.firestore {
                        isSignedIn() &&
                        isValidBookOrder(incoming()) &&
                        incoming().userId == request.auth.uid &&
-                       incoming().status == 'pending' &&
+                       isValidOrderCreateRule(incoming()) &&
                        incoming().keys().hasAll([
                          'userId', 'orderCode', 'recipientName', 'phone',
                          'deliveryType', 'city', 'address', 'paymentMethod',
@@ -256,10 +330,11 @@ service cloud.firestore {
                          'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'orderCode', 'recipientName', 'phone',
-                         'deliveryType', 'city', 'address', 'telegramHandle',
-                         'paymentMethod', 'status', 'courierName', 'courierPhone',
-                         'trekCode', 'postalFeeUzs', 'estimatedDelivery', 'notes',
+                         'userId', 'orderCode', 'recipientName', 'phone', 'userPhone', 'telegramId',
+                         'deliveryType', 'region', 'district', 'city', 'address', 'telegramHandle',
+                         'paymentMethod', 'receiptUrl', 'status', 'rejectReason',
+                         'courierName', 'courierPhone', 'trekCode', 'trackingCode',
+                         'postalFeeUzs', 'estimatedDelivery', 'notes', 'source',
                          'items', 'statusHistory', 'itemCount', 'subtotalUzs',
                          'deliveryFeeUzs', 'totalUzs', 'createdAt', 'updatedAt'
                        ]);
@@ -275,15 +350,43 @@ service cloud.firestore {
                        isValidOrderStatusStep(existing().status, incoming().status) &&
                        (
                          (existing().userId == request.auth.uid &&
-                          existing().status in ['pending', 'confirmed'] &&
+                          existing().status in ['pending', 'payment_review', 'rejected', 'confirmed'] &&
                           incoming().status == 'cancelled' &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'statusHistory', 'updatedAt'])) ||
+                         (existing().userId == request.auth.uid &&
+                          existing().status == 'rejected' &&
+                          incoming().status == 'payment_review' &&
+                          'receiptUrl' in incoming() &&
+                          incoming().receiptUrl is string &&
+                          incoming().receiptUrl.size() >= 10 &&
+                          (!('rejectReason' in incoming()) || incoming().rejectReason == '') &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'receiptUrl', 'status', 'rejectReason', 'statusHistory', 'updatedAt'
+                          ])) ||
                          (isAdmin() &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
-                            'status', 'statusHistory', 'courierName', 'courierPhone',
-                            'trekCode', 'postalFeeUzs', 'estimatedDelivery', 'updatedAt'
+                            'status', 'statusHistory', 'rejectReason',
+                            'courierName', 'courierPhone', 'trekCode', 'trackingCode',
+                            'postalFeeUzs', 'estimatedDelivery', 'updatedAt'
                           ]))
                        );
+    }
+
+    // --- 5. App-to-Bot Pending Checkouts (/pending_checkouts/{checkoutId}) ---
+    match /pending_checkouts/{checkoutId} {
+      allow list: if isAdmin();
+      allow get, delete: if isValidId(checkoutId) && isSignedIn() && (isAdmin() || (resource != null && resource.data.userId == request.auth.uid));
+
+      allow create: if isValidId(checkoutId) &&
+                       isSignedIn() &&
+                       isValidPendingCheckout(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'items', 'itemCount', 'totalUzs', 'createdAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'userPhone', 'recipientName', 'region', 'district', 'address',
+                         'items', 'itemCount', 'totalUzs', 'createdAt'
+                       ]);
+      allow update: if false;
     }
   }
 }

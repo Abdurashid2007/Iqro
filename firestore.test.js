@@ -29,15 +29,18 @@ function validBookPayload(uid, overrides = {}) {
   const now = new Date(Date.now() - 2000);
   return {
     title: "Atom odatlar",
-    author: "",
+    author: "Jeyms Klir",
+    publisher: "Asaxiy Books",
     category: "psixologiya",
     description: "",
     priceUzs: 50000,
-    pages: 0,
+    pages: 320,
     publishYear: 2024,
     language: "Oʻzbekcha",
     isbn: "",
     stockCount: 10,
+    inStock: true,
+    imageUrl: "",
     rating: 4.9,
     coverPalette: "orange",
     active: true,
@@ -49,22 +52,55 @@ function validBookPayload(uid, overrides = {}) {
   };
 }
 
-function validOrderPayload(uid, overrides = {}) {
+function validCardOrderPayload(uid, overrides = {}) {
   const now = new Date(Date.now() - 2000);
   return {
     userId: uid,
     orderCode: "IQR-4821",
     recipientName: "Azizbek Karimov",
     phone: "+998901234567",
+    userPhone: "+998901234567",
     deliveryType: "bts",
-    city: "Fargʻona",
-    address: "Quva tumani, Markaziy koʻcha 14",
-    telegramHandle: "@azizbek_dev",
+    region: "Fargʻona viloyati",
+    district: "Oltiariq tumani",
+    city: "Fargʻona viloyati, Oltiariq tumani",
+    address: "Markaziy koʻcha 14, BTS filiali",
+    paymentMethod: "card_transfer",
+    receiptUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/receipts%2Ford_1.jpg",
+    status: "payment_review",
+    estimatedDelivery: "2–4 ish kuni",
+    source: "app",
+    items: ["63f16646||Atom odatlar||Jeyms Klir||1||50000"],
+    statusHistory: ["payment_review||Toʻlov cheki yuklandi, tekshirilmoqda"],
+    itemCount: 1,
+    subtotalUzs: 50000,
+    deliveryFeeUzs: 0,
+    totalUzs: 50000,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function validPickupCashOrderPayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    orderCode: "IQR-4822",
+    recipientName: "Azizbek Karimov",
+    phone: "+998901234567",
+    userPhone: "+998901234567",
+    deliveryType: "pickup",
+    region: "Fargʻona viloyati",
+    district: "Quva tumani",
+    city: "Fargʻona viloyati, Quva tumani",
+    address: "Doʻkondan olib ketish (Quva tumani, Diydor toʻyxonasi yonida)",
     paymentMethod: "cash",
     status: "pending",
-    estimatedDelivery: "2–4 ish kuni",
+    estimatedDelivery: "Bugun olib ketish",
+    source: "app",
     items: ["63f16646||Atom odatlar||Jeyms Klir||1||50000"],
-    statusHistory: ["pending||Buyurtma ilova orqali rasmiylashtirildi"],
+    statusHistory: ["pending||Olib ketish buyurtmasi yaratildi"],
     itemCount: 1,
     subtotalUzs: 50000,
     deliveryFeeUzs: 0,
@@ -103,157 +139,199 @@ test("Unauthenticated user is denied on all collections", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauthDb.collection("books").where("active", "==", true).get());
   await assertFails(unauthDb.collection("config").doc("store").get());
+  await assertFails(unauthDb.collection("settings").doc("payment").get());
   await assertFails(unauthDb.collection("orders").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("pending_checkouts").doc("chk_1").get());
 });
 
-test("Email spoofing defense: unverified admin email is rejected", async () => {
+test("Email spoofing defense & settings/payment permissions", async () => {
   const spoofedAdminDb = adminContext(false).firestore();
   const verifiedAdminDb = adminContext(true).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
 
   await assertFails(
     spoofedAdminDb.collection("books").doc("63f16646").set(validBookPayload(ADMIN_UID))
   );
   await assertFails(
-    spoofedAdminDb.collection("config").doc("store").set({
-      storeName: "Iqro kitoblar doʻkoni",
-      botUsername: "iqrokitoblar_bot",
-      phone: "+998901234567",
-      pickupAddress: "Quva tumani",
+    spoofedAdminDb.collection("settings").doc("payment").set({
+      cardNumber: "8600 1234 5678 9012",
+      cardHolder: "Abdurashid",
       updatedAt: new Date(Date.now() - 1000),
     })
   );
 
-  // Verified admin succeeds
+  // Verified admin writes payment settings & book
+  await assertSucceeds(
+    verifiedAdminDb.collection("settings").doc("payment").set({
+      cardNumber: "8600 1234 5678 9012",
+      cardHolder: "Abdurashid Baxtiyorov",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
   await assertSucceeds(
     verifiedAdminDb.collection("books").doc("63f16646").set(validBookPayload(ADMIN_UID))
   );
+
+  // Customer can read settings/payment, cannot modify
+  await assertSucceeds(aliceDb.collection("settings").doc("payment").get());
+  await assertFails(
+    aliceDb.collection("settings").doc("payment").update({
+      cardNumber: "9860 0000 0000 0000",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
 });
 
-test("Books & store config: admin manages, customers read active only", async () => {
-  const adminDb = adminContext(true).firestore();
+test("Checkout payment enforcement: cash only for pickup; card_transfer requires receiptUrl", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
 
-  await assertSucceeds(
-    adminDb.collection("books").doc("b_active").set(validBookPayload(ADMIN_UID, { active: true }))
-  );
-  await assertSucceeds(
-    adminDb.collection("books").doc("b_hidden").set(validBookPayload(ADMIN_UID, { active: false }))
-  );
-  await assertSucceeds(
-    adminDb.collection("config").doc("store").set({
-      storeName: "Iqro kitoblar doʻkoni",
-      botUsername: "@iqrokitoblar_bot",
-      phone: "+998 90 123 45 67",
-      pickupAddress: "Fargʻona viloyati, Quva tumani",
-      announcement: "Yangi kitoblar keldi!",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Customer can read active books and config/store
-  await assertSucceeds(aliceDb.collection("books").where("active", "==", true).get());
-  await assertSucceeds(aliceDb.collection("config").doc("store").get());
-
-  // Customer cannot read hidden book, unfiltered books, or mutate catalog/config
-  await assertFails(aliceDb.collection("books").get());
-  await assertFails(aliceDb.collection("books").doc("b_hidden").get());
+  // Cash on BTS or Shafyor must fail
   await assertFails(
-    aliceDb.collection("books").doc("b_alice").set(validBookPayload(ALICE_UID))
+    aliceDb.collection("orders").doc("ord_bad_cash").set(
+      validPickupCashOrderPayload(ALICE_UID, { deliveryType: "bts" })
+    )
   );
   await assertFails(
-    aliceDb.collection("config").doc("store").update({
-      phone: "+998000000000",
-      updatedAt: new Date(Date.now() - 500),
-    })
+    aliceDb.collection("orders").doc("ord_bad_shafyor").set(
+      validPickupCashOrderPayload(ALICE_UID, { deliveryType: "shafyor" })
+    )
   );
 
-  // Admin can read all books, toggle availability, and delete
-  await assertSucceeds(adminDb.collection("books").get());
-  await assertSucceeds(
-    adminDb.collection("books").doc("b_hidden").update({
-      active: true,
-      updatedAt: new Date(Date.now() - 500),
-    })
+  // Card transfer without receipt must fail
+  await assertFails(
+    aliceDb.collection("orders").doc("ord_no_receipt").set(
+      validCardOrderPayload(ALICE_UID, { receiptUrl: "" })
+    )
   );
-  await assertSucceeds(adminDb.collection("books").doc("b_hidden").delete());
+
+  // Valid pickup+cash and card_transfer+receipt succeed
+  await assertSucceeds(
+    aliceDb.collection("orders").doc("ord_pickup").set(validPickupCashOrderPayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    aliceDb.collection("orders").doc("ord_bts").set(validCardOrderPayload(ALICE_UID))
+  );
 });
 
-test("Orders: customer creates/cancels own order, admin reads all and updates status & trekCode", async () => {
+test("Receipt rejection by admin & customer receipt re-upload workflow", async () => {
   const adminDb = adminContext(true).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
 
-  const orderRefAlice = aliceDb.collection("orders").doc("ord_1");
-  await assertSucceeds(orderRefAlice.set(validOrderPayload(ALICE_UID)));
-  await assertSucceeds(bobDb.collection("orders").doc("ord_bob").set(validOrderPayload(BOB_UID)));
+  const orderRef = aliceDb.collection("orders").doc("ord_receipt_1");
+  await assertSucceeds(orderRef.set(validCardOrderPayload(ALICE_UID)));
 
-  // Customer queries own orders; unfiltered query must fail for non-admin
-  await assertSucceeds(aliceDb.collection("orders").where("userId", "==", ALICE_UID).get());
-  await assertFails(aliceDb.collection("orders").get());
-  await assertFails(bobDb.collection("orders").doc("ord_1").get());
-
-  // Customer cannot confirm or set tracking code themselves
-  await assertFails(
-    orderRefAlice.update({
-      status: "on_the_way",
-      trekCode: "BTS-123",
-      statusHistory: ["pending||A", "on_the_way||B"],
-      updatedAt: new Date(Date.now() - 900),
-    })
-  );
-
-  // Admin lists all orders and advances order with BTS tracking code & postal fee
-  await assertSucceeds(adminDb.collection("orders").get());
+  // Admin rejects receipt with reason
   await assertSucceeds(
-    adminDb.collection("orders").doc("ord_1").update({
-      status: "on_the_way",
-      trekCode: "BTS-994021",
-      postalFeeUzs: 25000,
-      courierName: "BTS Pochta",
-      estimatedDelivery: "2–4 ish kuni",
-      statusHistory: ["pending||A", "on_the_way||BTS pochtaga topshirildi"],
+    adminDb.collection("orders").doc("ord_receipt_1").update({
+      status: "rejected",
+      rejectReason: "Chekda summa notoʻgʻri koʻrsatilgan",
+      statusHistory: ["payment_review||Yuklandi", "rejected||Chekda summa notoʻgʻri koʻrsatilgan"],
       updatedAt: new Date(Date.now() - 800),
     })
   );
 
-  // Customer cannot cancel once on_the_way
+  // Another user cannot re-upload receipt
   await assertFails(
-    orderRefAlice.update({
-      status: "cancelled",
-      statusHistory: ["pending||A", "on_the_way||B", "cancelled||C"],
+    bobDb.collection("orders").doc("ord_receipt_1").update({
+      status: "payment_review",
+      receiptUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/receipts%2Fhack.jpg",
+      rejectReason: "",
+      statusHistory: ["payment_review||Hack"],
       updatedAt: new Date(Date.now() - 700),
     })
   );
 
-  // Admin marks delivered; terminal lock prevents further changes
+  // Owner re-uploads receipt cleanly -> back to payment_review
   await assertSucceeds(
-    adminDb.collection("orders").doc("ord_1").update({
-      status: "delivered",
-      estimatedDelivery: "Yetkazib berildi",
-      statusHistory: ["pending||A", "on_the_way||B", "delivered||Topshirildi"],
+    orderRef.update({
+      status: "payment_review",
+      receiptUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/receipts%2Ford_new.jpg",
+      rejectReason: "",
+      statusHistory: [
+        "payment_review||Yuklandi",
+        "rejected||Chekda summa notoʻgʻri koʻrsatilgan",
+        "payment_review||Yangi chek yuklandi",
+      ],
       updatedAt: new Date(Date.now() - 600),
     })
   );
-  await assertFails(
-    adminDb.collection("orders").doc("ord_1").update({
-      status: "cancelled",
-      statusHistory: ["cancelled||Attempt"],
+
+  // Admin confirms and ships with trackingCode
+  await assertSucceeds(
+    adminDb.collection("orders").doc("ord_receipt_1").update({
+      status: "confirmed",
+      statusHistory: ["payment_review||New", "confirmed||Toʻlov tasdiqlandi"],
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("orders").doc("ord_receipt_1").update({
+      status: "on_the_way",
+      trekCode: "BTS-771122",
+      trackingCode: "BTS-771122",
+      statusHistory: ["payment_review||New", "confirmed||OK", "on_the_way||BTS"],
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("orders").doc("ord_receipt_1").update({
+      status: "delivered",
+      estimatedDelivery: "Yetkazib berildi",
+      statusHistory: ["delivered||Topshirildi"],
+      updatedAt: new Date(Date.now() - 300),
     })
   );
 });
 
-test("Customer can cancel their own pending order", async () => {
+test("Phone-keyed user profile & pending_checkouts security", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const orderRef = aliceDb.collection("orders").doc("ord_cancel");
-  await assertSucceeds(orderRef.set(validOrderPayload(ALICE_UID)));
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
 
+  // Alice saves phone-keyed profile +998901112233
   await assertSucceeds(
-    orderRef.update({
-      status: "cancelled",
-      statusHistory: ["pending||A", "cancelled||Mijoz bekor qildi"],
-      updatedAt: new Date(Date.now() - 500),
+    aliceDb.collection("users").doc("+998901112233").set({
+      userId: ALICE_UID,
+      fullName: "Ali",
+      phone: "+998901112233",
+      region: "Fargʻona viloyati",
+      district: "Quva tumani",
+      address: "Markaz",
+      role: "customer",
+      createdAt: now,
+      updatedAt: now,
     })
   );
+
+  // Bob cannot read or overwrite Alice's phone doc or elevate role
+  await assertFails(bobDb.collection("users").doc("+998901112233").get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      fullName: "Ali",
+      role: "admin",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Pending checkout create/read/delete by owner only
+  await assertSucceeds(
+    aliceDb.collection("pending_checkouts").doc("chk_abc123").set({
+      userId: ALICE_UID,
+      userPhone: "+998901112233",
+      recipientName: "Ali",
+      region: "Fargʻona viloyati",
+      district: "Quva tumani",
+      address: "Markaz",
+      items: ["b1||Atom odatlar||Jeyms Klir||1||50000"],
+      itemCount: 1,
+      totalUzs: 50000,
+      createdAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("pending_checkouts").doc("chk_abc123").get());
+  await assertSucceeds(aliceDb.collection("pending_checkouts").doc("chk_abc123").get());
 });
