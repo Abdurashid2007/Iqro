@@ -825,8 +825,9 @@ private fun OrderTrackingSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val receiptModel = remember(order.receiptUrl) { BookImageUtils.decodeImageModel(order.receiptUrl) }
                     AsyncImage(
-                        model = order.receiptUrl,
+                        model = receiptModel,
                         contentDescription = "Yuklangan toʻlov cheki",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier

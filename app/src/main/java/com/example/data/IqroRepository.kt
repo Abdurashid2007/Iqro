@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.ai.BookImageUtils
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -10,8 +11,6 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
-import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.storage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -23,8 +22,7 @@ import kotlin.random.Random
 
 class IqroRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth,
-    private val storage: FirebaseStorage = Firebase.storage
+    private val auth: FirebaseAuth = Firebase.auth
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -223,10 +221,12 @@ class IqroRepository(
         return try {
             requireUserId()
             require(bookId.isNotBlank()) { "Kitob identifikatori boʻsh" }
-            val ref = storage.reference.child("books/$bookId.jpg")
-            ref.putBytes(imageBytes).await()
-            val url = ref.downloadUrl.await().toString()
-            Result.success(url)
+            val dataUri = BookImageUtils.bytesToFirestoreDataUri(
+                rawBytes = imageBytes,
+                maxDim = 640,
+                maxRawBytes = 95_000
+            )
+            Result.success(dataUri)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -242,7 +242,7 @@ class IqroRepository(
             db.collection("books").document(bookId)
                 .update(
                     mapOf(
-                        "imageUrl" to imageUrl.take(1000),
+                        "imageUrl" to imageUrl.take(350_000),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -294,7 +294,7 @@ class IqroRepository(
                             "isbn" to book.isbn.trim().take(40),
                             "stockCount" to stock,
                             "inStock" to (stock > 0L),
-                            "imageUrl" to book.imageUrl.trim().take(1000),
+                            "imageUrl" to book.imageUrl.trim().take(350_000),
                             "rating" to book.rating.coerceIn(0.0, 5.0),
                             "coverPalette" to book.coverPalette,
                             "active" to book.active,
@@ -392,7 +392,7 @@ class IqroRepository(
                 "isbn" to cleanIsbn.take(40),
                 "stockCount" to stockCount,
                 "inStock" to (stockCount > 0L),
-                "imageUrl" to uploadedUrl.take(1000),
+                "imageUrl" to uploadedUrl.take(350_000),
                 "rating" to 4.9,
                 "coverPalette" to coverPalette.key,
                 "active" to true,
@@ -442,7 +442,7 @@ class IqroRepository(
                         "isbn" to book.isbn.trim().take(40),
                         "stockCount" to stock,
                         "inStock" to (stock > 0L),
-                        "imageUrl" to finalImageUrl.take(1000),
+                        "imageUrl" to finalImageUrl.take(350_000),
                         "coverPalette" to book.coverPalette,
                         "active" to book.active,
                         "featured" to book.featured,
@@ -643,7 +643,7 @@ class IqroRepository(
                         "title" to book.title.take(180),
                         "author" to book.author.take(160),
                         "coverPalette" to book.coverPalette,
-                        "imageUrl" to book.imageUrl.take(1000),
+                        "imageUrl" to book.imageUrl.take(350_000),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -655,7 +655,7 @@ class IqroRepository(
                     "priceUzs" to book.priceUzs,
                     "quantity" to quantityDelta.coerceIn(1L, 50L),
                     "coverPalette" to book.coverPalette,
-                    "imageUrl" to book.imageUrl.take(1000),
+                    "imageUrl" to book.imageUrl.take(350_000),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -831,10 +831,12 @@ class IqroRepository(
         )
     }
 
-    private suspend fun uploadOrderReceipt(userId: String, orderId: String, receiptBytes: ByteArray): String {
-        val ref = storage.reference.child("receipts/$userId/$orderId.jpg")
-        ref.putBytes(receiptBytes).await()
-        return ref.downloadUrl.await().toString()
+    private fun uploadOrderReceipt(receiptBytes: ByteArray): String {
+        return BookImageUtils.bytesToFirestoreDataUri(
+            rawBytes = receiptBytes,
+            maxDim = 960,
+            maxRawBytes = 160_000
+        )
     }
 
     suspend fun placeOrder(
@@ -891,7 +893,7 @@ class IqroRepository(
 
             val orderDoc = db.collection(ordersPath).document()
             val uploadedReceiptUrl = if (receiptBytes != null && receiptBytes.isNotEmpty()) {
-                uploadOrderReceipt(uid, orderDoc.id, receiptBytes)
+                uploadOrderReceipt(receiptBytes)
             } else ""
 
             val initialStatus = if (paymentMethod == PaymentMethod.CARD_TRANSFER) {
@@ -950,7 +952,7 @@ class IqroRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (uploadedReceiptUrl.isNotEmpty()) {
-                rawPayload["receiptUrl"] = uploadedReceiptUrl.take(1000)
+                rawPayload["receiptUrl"] = uploadedReceiptUrl.take(450_000)
             }
             val cleanNotes = notes.trim().take(300)
             if (cleanNotes.isNotEmpty()) rawPayload["notes"] = cleanNotes
@@ -997,7 +999,7 @@ class IqroRepository(
             require(order.statusEnum() == OrderStatus.REJECTED) {
                 "Faqat rad etilgan chekni qayta yuklash mumkin"
             }
-            val url = uploadOrderReceipt(uid, "${order.id}_${System.currentTimeMillis()}", receiptBytes)
+            val url = uploadOrderReceipt(receiptBytes)
             val updatedHistory = (order.statusHistory + StatusHistoryEntry(
                 OrderStatus.PAYMENT_REVIEW.key,
                 "Yangi toʻlov cheki qayta yuklandi"
@@ -1006,7 +1008,7 @@ class IqroRepository(
             db.collection("orders").document(order.id)
                 .update(
                     mapOf(
-                        "receiptUrl" to url.take(1000),
+                        "receiptUrl" to url.take(450_000),
                         "status" to OrderStatus.PAYMENT_REVIEW.key,
                         "rejectReason" to "",
                         "statusHistory" to updatedHistory,

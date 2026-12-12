@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.ai.BookImageUtils
 import com.example.data.CoverPalette
 import com.example.ui.theme.IqroCreamBackground
 import com.example.ui.theme.IqroGraphiteBlack
@@ -65,7 +66,9 @@ fun BookCoverArt(
     )
     var imageFailed by remember(imageUrl) { mutableStateOf(false) }
 
-    if (imageUrl.isNotBlank() && !imageFailed) {
+    val decodedModel = remember(imageUrl) { BookImageUtils.decodeImageModel(imageUrl) }
+
+    if (decodedModel != null && !imageFailed) {
         Box(
             modifier = modifier
                 .shadow(3.dp, coverShape)
@@ -74,7 +77,7 @@ fun BookCoverArt(
                 .border(BorderStroke(1.dp, Color(0xFFE4E0D5)), coverShape)
         ) {
             AsyncImage(
-                model = imageUrl,
+                model = decodedModel,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 onError = { imageFailed = true },

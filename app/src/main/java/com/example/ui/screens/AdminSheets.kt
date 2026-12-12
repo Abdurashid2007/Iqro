@@ -209,8 +209,9 @@ fun AdminOrderActionSheet(
                             Text("Kattalashtirish")
                         }
                     }
+                    val receiptModel = remember(order.receiptUrl) { BookImageUtils.decodeImageModel(order.receiptUrl) }
                     AsyncImage(
-                        model = order.receiptUrl,
+                        model = receiptModel,
                         contentDescription = "Toʻlov cheki",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -368,8 +369,9 @@ fun AdminOrderActionSheet(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.94f))
             ) {
+                val zoomModel = remember(order.receiptUrl) { BookImageUtils.decodeImageModel(order.receiptUrl) }
                 AsyncImage(
-                    model = order.receiptUrl,
+                    model = zoomModel,
                     contentDescription = "Kattalashtirilgan chek",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -506,7 +508,9 @@ fun AdminBookFormSheet(
         }
     }
 
-    val previewModel: Any? = pickedCoverUri ?: initialBook?.imageUrl?.takeIf { it.isNotBlank() }
+    val previewModel: Any? = pickedCoverUri ?: remember(initialBook?.imageUrl) {
+        BookImageUtils.decodeImageModel(initialBook?.imageUrl)
+    }
 
     Column(
         modifier = Modifier

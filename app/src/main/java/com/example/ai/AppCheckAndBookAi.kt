@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.Firebase
@@ -141,6 +142,100 @@ object BookImageUtils {
         } finally {
             bmp.recycle()
         }
+    }
+
+    fun bytesToFirestoreDataUri(
+        rawBytes: ByteArray,
+        maxDim: Int = 720,
+        maxRawBytes: Int = 110_000
+    ): String {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val decoded = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            var inSample = 1
+            while ((bounds.outWidth / inSample) > maxDim * 2 || (bounds.outHeight / inSample) > maxDim * 2) {
+                inSample *= 2
+            }
+            BitmapFactory.decodeByteArray(
+                rawBytes,
+                0,
+                rawBytes.size,
+                BitmapFactory.Options().apply { inSampleSize = inSample }
+            )
+        } else {
+            null
+        }
+
+        if (decoded == null) {
+            val b64 = Base64.encodeToString(rawBytes.copyOf(minOf(rawBytes.size, maxRawBytes)), Base64.NO_WRAP)
+            return "data:image/jpeg;base64,$b64"
+        }
+
+        var working: Bitmap = decoded
+        try {
+            val ratio = minOf(maxDim.toFloat() / working.width, maxDim.toFloat() / working.height)
+            if (ratio < 1f) {
+                val scaled = Bitmap.createScaledBitmap(
+                    working,
+                    (working.width * ratio).toInt().coerceAtLeast(1),
+                    (working.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+                if (scaled != working) {
+                    working.recycle()
+                    working = scaled
+                }
+            }
+
+            var bestBytes: ByteArray? = null
+            val qualities = intArrayOf(82, 70, 58, 46, 36)
+            for (q in qualities) {
+                val out = ByteArrayOutputStream()
+                working.compress(Bitmap.CompressFormat.JPEG, q, out)
+                val attempt = out.toByteArray()
+                bestBytes = attempt
+                if (attempt.size <= maxRawBytes) break
+            }
+
+            if ((bestBytes?.size ?: Int.MAX_VALUE) > maxRawBytes && (working.width > 420 || working.height > 420)) {
+                val shrinkRatio = minOf(420f / working.width, 420f / working.height)
+                val smaller = Bitmap.createScaledBitmap(
+                    working,
+                    (working.width * shrinkRatio).toInt().coerceAtLeast(1),
+                    (working.height * shrinkRatio).toInt().coerceAtLeast(1),
+                    true
+                )
+                if (smaller != working) {
+                    working.recycle()
+                    working = smaller
+                }
+                val out = ByteArrayOutputStream()
+                working.compress(Bitmap.CompressFormat.JPEG, 52, out)
+                bestBytes = out.toByteArray()
+            }
+
+            val finalBytes = bestBytes ?: rawBytes
+            val encoded = Base64.encodeToString(finalBytes, Base64.NO_WRAP)
+            return "data:image/jpeg;base64,$encoded"
+        } finally {
+            working.recycle()
+        }
+    }
+
+    fun decodeImageModel(urlOrDataUri: String?): Any? {
+        if (urlOrDataUri.isNullOrBlank()) return null
+        val trimmed = urlOrDataUri.trim()
+        if (trimmed.startsWith("data:image", ignoreCase = true)) {
+            val commaIdx = trimmed.indexOf(',')
+            if (commaIdx <= 0 || commaIdx >= trimmed.lastIndex) return null
+            val payload = trimmed.substring(commaIdx + 1)
+            return try {
+                Base64.decode(payload, Base64.DEFAULT)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        return trimmed
     }
 }
 

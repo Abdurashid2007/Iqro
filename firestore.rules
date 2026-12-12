@@ -56,7 +56,7 @@ service cloud.firestore {
              data.isbn is string && data.isbn.size() >= 0 && data.isbn.size() <= 40 &&
              data.stockCount is int && data.stockCount >= 0 && data.stockCount <= 10000 &&
              (!('inStock' in data) || data.inStock is bool) &&
-             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 350000)) &&
              data.rating is number && data.rating >= 0 && data.rating <= 5 &&
              data.coverPalette is string && data.coverPalette in ['orange', 'evergreen', 'emerald', 'saffron', 'terracotta', 'navy', 'plum', 'walnut'] &&
              data.active is bool &&
@@ -105,7 +105,7 @@ service cloud.firestore {
              data.priceUzs is int && data.priceUzs >= 1000 && data.priceUzs <= 50000000 &&
              data.quantity is int && data.quantity >= 1 && data.quantity <= 50 &&
              data.coverPalette is string && data.coverPalette in ['orange', 'evergreen', 'emerald', 'saffron', 'terracotta', 'navy', 'plum', 'walnut'] &&
-             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 350000)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -124,7 +124,7 @@ service cloud.firestore {
              data.address is string && data.address.size() >= 4 && data.address.size() <= 200 &&
              (!('telegramHandle' in data) || (data.telegramHandle is string && data.telegramHandle.size() <= 40)) &&
              data.paymentMethod is string && data.paymentMethod in ['cash', 'card_transfer', 'card_on_delivery'] &&
-             (!('receiptUrl' in data) || (data.receiptUrl is string && data.receiptUrl.size() <= 1000)) &&
+             (!('receiptUrl' in data) || (data.receiptUrl is string && data.receiptUrl.size() <= 450000)) &&
              data.status is string && data.status in ['pending', 'payment_review', 'confirmed', 'preparing', 'on_the_way', 'delivered', 'rejected', 'cancelled'] &&
              (!('rejectReason' in data) || (data.rejectReason is string && data.rejectReason.size() <= 300)) &&
              (!('courierName' in data) || (data.courierName is string && data.courierName.size() <= 60)) &&
